@@ -105,6 +105,8 @@ class AgentResponse:
     escalated: bool = False                            # an action was sent to a person for review
     blocked: bool = False                              # checkInput() refused the message
     ungrounded: list[str] = field(default_factory=list)   # numbers in the answer no tool returned
+    audio: Any = None                                  # the answer as sound, from answerAloud()
+    heard: str | None = None                           # what was understood, when the question was sound
 
     def __str__(this) -> str:
         return this.text
@@ -119,7 +121,13 @@ class AgentResponse:
                 "model": this.model, "provider": this.provider, "conversationId": this.conversationId,
                 "agent": this.agent, "needsConfirmation": this.needsConfirmation,
                 "pending": [action.toDict() for action in this.pending], "escalated": this.escalated,
-                "blocked": this.blocked}
+                "blocked": this.blocked, **this.spoken()}
+
+    def spoken(this) -> dict[str, Any]:
+        """The sound of an answer given aloud, for a JSON response a page can play."""
+        if this.audio is None:
+            return {}
+        return {"audio": this.audio.dataUrl(), "heard": this.heard}
 
     def toResponse(this) -> Any:
         """Returned from a Venom controller, a response is sent as JSON."""
@@ -173,6 +181,10 @@ class Agent:
     answerAtStepLimit: bool = False
     # True: tools marked writes=True are not run and return their sample. See also Ai.sandbox().
     sandbox: bool = False
+    # The voice this agent speaks and listens with: a name from 'voice.drivers' in config/ai.py,
+    # or a VoiceProvider. None means the default voice. speaker picks the voice it speaks in.
+    voice: Any = None
+    speaker: str | None = None
 
     def __init__(this) -> None:
         this._conversationId: str | None = None
@@ -292,6 +304,36 @@ class Agent:
     def streamReject(this, reason: str = "", history: list[Message] | None = None) -> Iterator[StreamEvent]:
         """reject(), streamed."""
         return this.run(None, history, streaming=True, decision="reject", reason=reason)
+
+    # Voice --------------------------------------------------------------------------------------
+
+    def voiceProvider(this) -> Any:
+        from venom_ai.voice import Voice, VoiceProvider
+
+        if isinstance(this.voice, VoiceProvider) and Voice._fake is None:
+            return this.voice
+        return Voice.voice(this.voice if isinstance(this.voice, str) else None)
+
+    def speak(this, text: str, **options: Any) -> Any:
+        """Say a text in this agent's voice. Returns an Audio."""
+        return this.voiceProvider().speak(text, this.speaker, **options)
+
+    def listen(this, audio: Any, **options: Any) -> str:
+        """What is said in a recording (bytes, a file path or an upload), as text."""
+        return this.voiceProvider().listen(audio, **options)
+
+    def answerAloud(this, message: Any, history: list[Message] | None = None, images: Any = None) -> AgentResponse:
+        """Run the agent and speak its answer: response.text is what it said, response.audio the
+        sound. message is text, or a recording, which is heard first (response.heard). An action
+        waiting for confirmation is read out too, so the user can say yes."""
+        heard = None
+        if not isinstance(message, str):
+            heard = message = this.listen(message)
+        response = this.prompt(message, history, images)
+        response.heard = heard
+        if response.text:
+            response.audio = this.speak(response.text)
+        return response
 
     def queue(this, text: str, **options: Any) -> Any:
         """Run the agent on the queue instead of in the request. In a Venom app only."""

@@ -35,14 +35,6 @@ from venom_ai.providers.fake import FakeProvider
 from venom_ai.router import Router
 from venom_ai.tools import AgentTool, Tool, tool
 
-# MCP, tracing, voice and the playground -------------------------------------------------------
-from venom_ai.mcp import Mcp, McpClient, McpDisconnected, McpError, McpServer, McpTimeout, McpTool  # noqa: E402
-from venom_ai.tracing import Exporter, MemoryExporter, Span, Tracer, Tracing  # noqa: E402
-
-_MCP_TRACING_VOICE = ["Exporter", "Mcp", "McpClient", "McpDisconnected", "McpError", "McpServer", "McpTimeout", "McpTool",
-                      "MemoryExporter", "Span", "Tracer", "Tracing"]
-# End of MCP, tracing, voice and the playground ------------------------------------------------
-
 __version__ = "0.0.4"
 
 __all__ = [
@@ -52,4 +44,12 @@ __all__ = [
     "ProviderResponse", "RateLimited", "Report", "Router", "runCase", "runCases", "StrayRequest", "StreamEvent",
     "StructuredOutputError", "Tool", "tool", "ToolCall", "ToolError", "ToolResult", "Usage", "__version__",
 ]
-__all__ += _MCP_TRACING_VOICE
+
+# MCP, tracing, voice and the playground -------------------------------------------------------
+from venom_ai.mcp import Mcp, McpClient, McpDisconnected, McpError, McpServer, McpTimeout, McpTool  # noqa: E402
+from venom_ai.tracing import Exporter, MemoryExporter, Span, Tracer, Tracing  # noqa: E402
+from venom_ai.voice import Audio, FakeVoice, OpenAiVoice, Voice, VoiceProvider  # noqa: E402
+
+__all__ += ["Audio", "Exporter", "FakeVoice", "Mcp", "McpClient", "McpDisconnected", "McpError", "McpServer", "McpTimeout",
+            "McpTool", "MemoryExporter", "OpenAiVoice", "Span", "Tracer", "Tracing", "Voice", "VoiceProvider"]
+# End of MCP, tracing, voice and the playground ------------------------------------------------
