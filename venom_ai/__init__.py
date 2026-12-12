@@ -35,7 +35,7 @@ from venom_ai.providers.fake import FakeProvider
 from venom_ai.router import Router
 from venom_ai.tools import AgentTool, Tool, tool
 
-__version__ = "0.0.3"
+__version__ = "0.0.4"
 
 __all__ = [
     "Agent", "AgentResponse", "AgentTool", "Ai", "AiError", "AiManager", "Case", "ConfigurationError",

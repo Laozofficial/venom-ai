@@ -2,6 +2,8 @@
 import json
 from types import SimpleNamespace as Fake
 
+import sys
+
 import pytest
 
 from venom_ai import ConfigurationError, Message, ProviderRequest, ToolCall, ToolResult, tool
@@ -150,7 +152,8 @@ def test_claude_streaming():
     assert sent["max_tokens"] == 64000 and sent["tools"][0]["eager_input_streaming"] is True
 
 
-def test_claude_without_its_package_says_how_to_install_it():
+def test_claude_without_its_package_says_how_to_install_it(monkeypatch):
+    monkeypatch.setitem(sys.modules, "anthropic", None)   # as if the package were not installed
     with pytest.raises(ConfigurationError, match=r"pip install venom-ai\[anthropic\]"):
         AnthropicProvider({}).client()
 
@@ -242,7 +245,8 @@ def test_openai_streaming_puts_tool_calls_back_together():
     assert completions.calls[0]["stream"] is True and completions.calls[0]["stream_options"] == {"include_usage": True}
 
 
-def test_openai_needs_a_model_and_its_package():
+def test_openai_needs_a_model_and_its_package(monkeypatch):
+    monkeypatch.setitem(sys.modules, "openai", None)   # as if the package were not installed
     with pytest.raises(ConfigurationError, match="OPENAI_MODEL"):
         OpenAiProvider({}).defaultModel()
     with pytest.raises(ConfigurationError, match=r"pip install venom-ai\[openai\]"):

@@ -92,6 +92,12 @@ class Image:
             path = Path(source)
             return cls(data=base64.b64encode(path.read_bytes()).decode("ascii"),
                        mediaType=_IMAGE_SUFFIXES.get(path.suffix.lower(), "image/png"))
+        if callable(getattr(source, "getMimeType", None)) and callable(getattr(source, "get", None)):
+            # An uploaded file from a Venom request: request.file('photo')
+            content = source.get()
+            claimed = source.getMimeType() or ""
+            image = cls.of(bytes(content))
+            return cls(data=image.data, mediaType=claimed if claimed.startswith("image/") else image.mediaType)
         if hasattr(source, "read"):
             source = source.read()
         if isinstance(source, (bytes, bytearray)):
@@ -101,6 +107,16 @@ class Image:
 
     def dataUrl(this) -> str:
         return this.url or f"data:{this.mediaType};base64,{this.data}"
+
+
+def imagesOf(images: Any) -> list[Image]:
+    """One picture or several, as a list of Image: prompt(text, images=request.file('photo'))
+    and prompt(text, images=request.file('photos', [])) both work."""
+    if images is None or images == "" or images == []:
+        return []
+    if isinstance(images, (list, tuple)):
+        return [Image.of(image) for image in images if image is not None]
+    return [Image.of(images)]
 
 
 @dataclass
@@ -122,7 +138,7 @@ class Message:
 
     @classmethod
     def user(cls, text: str, images: Any = None) -> Message:
-        return cls(USER, text, images=[Image.of(image) for image in (images or [])])
+        return cls(USER, text, images=imagesOf(images))
 
     @classmethod
     def state(cls, values: dict[str, Any]) -> Message:

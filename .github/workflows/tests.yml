@@ -17,5 +17,6 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       # The framework is installed so the tests of venom-ai inside a Venom app run too
-      - run: pip install -e ".[dev]" venom-framework
+      # The providers' own packages are installed so the drivers are tested against the real SDKs
+      - run: pip install -e ".[dev,anthropic,openai]" venom-framework
       - run: pytest -q
