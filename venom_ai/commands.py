@@ -1,4 +1,4 @@
-"""The console commands: ai:install, ai:eval, make:agent, make:tool, make:router and make:eval."""
+"""The console commands: ai:install, ai:eval, make:agent, make:tool, make:router, make:workflow and make:eval."""
 
 from __future__ import annotations
 
@@ -260,6 +260,86 @@ class {name}(Router):
 # ---------------------------------------------------------------------------
 '''
 
+WORKFLOW_STUB = '''from venom_ai import Workflow, step
+
+
+# ---------------------------------------------------------------------------
+# Steps: the work, one piece at a time.
+#
+# A step is a normal function with @step above it. It receives what the step
+# before it returned, and what it returns goes to the next one. Return plain
+# data (text, numbers, lists, dicts) so a run can be saved and resumed.
+# ---------------------------------------------------------------------------
+
+@step
+def prepare(data):
+    """The first step receives what the workflow was started with."""
+    return {{'request': data}}
+
+
+@step(retries=2)
+def process(data, flow):
+    """A step that names a second input, flow, is given the run around it:
+    flow.state (values shared by every step), flow.context (what using() was
+    given), flow.result('prepare') (what an earlier step returned).
+
+    retries=2 tries the step two more times when it raises."""
+    flow.state['processed'] = True
+    return {{**data, 'done': True}}
+
+
+@step
+def approve(data, flow):
+    """A step that waits for a person. The first time it runs it suspends, and
+    the run is saved. When the run is resumed, the step runs again with what
+    the person answered in flow.resumeData."""
+    if not flow.resumed:
+        flow.suspend({{'question': 'Is this right?', 'details': data}})
+    return {{**data, 'approved': bool(flow.resumeData)}}
+
+
+# ---------------------------------------------------------------------------
+# The workflow: the steps, in the order your code decides.
+# ---------------------------------------------------------------------------
+
+class {name}(Workflow):
+    # One sentence on what it does. Agents and networks read it.
+    description = ''
+
+    def define(this):
+        this.then(prepare).then(process).then(approve)
+
+        # More ways to arrange steps:
+        #   this.parallel([stepA, stepB])              side by side; next gets a dict by step name
+        #   this.branch([(isLarge, stepA)], otherwise=stepB)   the first case that is true
+        #   this.foreach(stepA, concurrency=4)         once per item of a list
+        #   this.dountil(stepA, lambda data: data['ready'])    again until the condition is true
+        #   this.map(lambda data: data['items'])       reshape the data between two steps
+        # An agent, a tool or another workflow can be a step too: this.then(SupportAgent)
+
+
+# ---------------------------------------------------------------------------
+# How to use it, from a controller or anywhere else:
+#
+#   from app.Ai.Workflows.{name} import {name}
+#
+#   run = {name}().using(user=request.user()).start({{'order': '1042'}})
+#   run.status            # 'success', 'failed' or 'suspended'
+#   run.output            # what the last step returned
+#   run.steps             # what every step did, by name
+#
+#   When a step suspended, keep run.id. In a later request:
+#       run.suspendPayload                     # what to show the person
+#       run = {name}().resume(runId, True)     # carry on with their answer
+#
+#   Show progress as it happens (in a controller):
+#       from venom_ai.venom import streamResponse
+#       return streamResponse({name}().stream({{'order': '1042'}}))
+#
+# The full guide: https://venom.twelveai.app/docs/0.x/ai-workflows
+# ---------------------------------------------------------------------------
+'''
+
 EVAL_STUB = '''from venom_ai import Case
 
 # The agent (or router) these cases are for, for example:
@@ -385,6 +465,21 @@ class MakeRouterCommand(Command):
         written = _write(this, Path("app/Ai/Routers") / f"{name}.py", ROUTER_STUB.format(name=name), bool(this.option("force")))
         if written:
             this.comment("List your agents in `agents`, and give each one a description and keywords.")
+        return 0 if written else 1
+
+
+class MakeWorkflowCommand(Command):
+    signature = "make:workflow {name : The name of the workflow} {--force : Overwrite if it exists}"
+    description = "Create a workflow: steps that run in an order your code decides"
+
+    def handle(this) -> int:
+        name = str(this.argument("name")).replace("/", ".").rsplit(".", 1)[-1]
+        name = name[:1].upper() + name[1:]
+        if not name.endswith("Workflow"):
+            name += "Workflow"
+        written = _write(this, Path("app/Ai/Workflows") / f"{name}.py", WORKFLOW_STUB.format(name=name), bool(this.option("force")))
+        if written:
+            this.comment(f"Then: from app.Ai.Workflows.{name} import {name}; {name}().start({{'order': '1042'}}).status")
         return 0 if written else 1
 
 

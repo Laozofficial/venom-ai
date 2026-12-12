@@ -44,6 +44,7 @@ venom_ai = "venom_ai.venom:AiServiceProvider"
 "make:agent" = "venom_ai.commands:MakeAgentCommand"
 "make:tool" = "venom_ai.commands:MakeToolCommand"
 "make:router" = "venom_ai.commands:MakeRouterCommand"
+"make:workflow" = "venom_ai.commands:MakeWorkflowCommand"
 "make:eval" = "venom_ai.commands:MakeEvalCommand"
 "ai:eval" = "venom_ai.commands:AiEvalCommand"
 

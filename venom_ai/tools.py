@@ -183,6 +183,10 @@ def asTool(candidate: Any) -> Tool:
 
     if isinstance(candidate, Agent) or (isinstance(candidate, type) and issubclass(candidate, Agent)):
         return AgentTool(candidate)
+    from venom_ai.workflows import Workflow, WorkflowTool
+
+    if isinstance(candidate, Workflow) or (isinstance(candidate, type) and issubclass(candidate, Workflow)):
+        return WorkflowTool(candidate)
     if callable(candidate):
         return FunctionTool(candidate)
     raise TypeError(f"{candidate!r} is not a tool. List a function, a Tool class or a Tool instance.")

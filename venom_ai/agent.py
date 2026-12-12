@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from venom_ai.exceptions import MaxStepsExceeded, ModelRefused, ProviderError, RateLimited, StructuredOutputError
+from venom_ai.guardrails import Finding, GuardrailBlocked, applyGuardrails
 from venom_ai.manager import Ai
 from venom_ai.memory import ConversationStore, trimHistory
 from venom_ai.messages import (
@@ -104,6 +105,7 @@ class AgentResponse:
     escalated: bool = False                            # an action was sent to a person for review
     blocked: bool = False                              # checkInput() refused the message
     ungrounded: list[str] = field(default_factory=list)   # numbers in the answer no tool returned
+    guardrails: list[Finding] = field(default_factory=list)   # what the guardrails found, warnings and rewrites included
 
     def __str__(this) -> str:
         return this.text
@@ -172,6 +174,12 @@ class Agent:
     answerAtStepLimit: bool = False
     # True: tools marked writes=True are not run and return their sample. See also Ai.sandbox().
     sandbox: bool = False
+    # Guardrails: checks run on the user's message before the model sees it, and on the answer
+    # before the user does. See venom_ai.guardrails.
+    inputGuardrails: list[Any] = []
+    outputGuardrails: list[Any] = []
+    # What is answered when a guardrail blocks. None raises GuardrailBlocked instead.
+    blockedAnswer: str | None = None
 
     def __init__(this) -> None:
         this._conversationId: str | None = None
@@ -180,12 +188,25 @@ class Agent:
         this._consulted = False
         this._stubs: dict[str, Any] = {}
         this._routed: str | None = None
+        this._guards: dict[str, list[Any]] = {"input": [], "output": []}
 
     def using(this, **context: Any) -> Agent:
         """Give the agent what this request is about: the signed-in user, an order, a tenant.
         Tools that take an input named `context` receive it. The model never sees it."""
         this.context = {**this.__dict__.get("context", {}), **context}
         return this
+
+    def guard(this, input: Any = None, output: Any = None) -> Agent:
+        """Add guardrails for this call, after the ones the class lists:
+        agent.guard(input=[RedactPii()], output=[LimitLength(2000)])."""
+        added = this.__dict__.get("_guards") or {"input": [], "output": []}
+        this._guards = {"input": [*added["input"], *_listOf(input)], "output": [*added["output"], *_listOf(output)]}
+        return this
+
+    def guardrailsFor(this, where: str) -> list[Any]:
+        """The guardrails for 'input' or 'output': the class's own, then the ones added with guard()."""
+        listed = this.inputGuardrails if where == "input" else this.outputGuardrails
+        return [*listed, *(this.__dict__.get("_guards") or {}).get(where, [])]
 
     def agentName(this) -> str:
         if this.name:
@@ -314,7 +335,27 @@ class Agent:
         providers = [this.provider, *this.fallback]
         schemaRetriesLeft = this.schemaRetries
         groundingRetriesLeft = 1
-        waiting = state.pop("pending", None)
+        waiting = state.get("pending")
+        outputGuardrails = this.guardrailsFor("output")
+        # An answer that is checked before the user sees it cannot be shown while it is written:
+        # its text is held back and sent once the output guardrails have passed it
+        holdText = streaming and bool(outputGuardrails)
+
+        if decision is None:
+            try:
+                text, found = applyGuardrails(this.guardrailsFor("input"), text or "", "input", this)
+            except GuardrailBlocked as blocked:
+                Ai.emit("guardrail", {"agent": this, "finding": blocked.finding})
+                if this.blockedAnswer is None:
+                    raise
+                # The blocked message is not kept: the conversation stays as it was
+                result.text, result.blocked, result.messages = this.blockedAnswer, True, loaded
+                result.guardrails.append(blocked.finding)
+                yield from _textEvents(this.blockedAnswer if streaming else "")
+                yield StreamEvent("done", response=result)
+                return
+            this.noteFindings(result, found)
+        state.pop("pending", None)
 
         if decision is not None:
             if not waiting:
@@ -370,7 +411,7 @@ class Agent:
             for piece in this.callProvider(providers, request, streaming):
                 if isinstance(piece, ProviderResponse):
                     answer = piece
-                else:
+                elif not holdText:
                     yield StreamEvent("text", text=piece)
             assert answer is not None
             result.steps += 1
@@ -443,8 +484,43 @@ class Agent:
         if replacement:
             result.text = replacement
             messages[-1] = Message.assistant(replacement)
+        if outputGuardrails:
+            try:
+                this.guardOutput(outputGuardrails, result, messages, schema)
+            except GuardrailBlocked as blocked:
+                Ai.emit("guardrail", {"agent": this, "finding": blocked.finding})
+                # The answer that was stopped is not kept either: the conversation remembers
+                # only that something was withheld
+                result.text, result.data, result.blocked = this.blockedAnswer or "This answer was withheld.", None, True
+                result.guardrails.append(blocked.finding)
+                messages[-1] = Message.assistant(result.text)
+                result.messages = this.remember(store, messages, state)
+                if this.blockedAnswer is None:
+                    blocked.response = result
+                    raise
+            if holdText:
+                yield from _textEvents(result.text)
         result.messages = this.remember(store, messages, state)
         yield StreamEvent("done", response=result)
+
+    def guardOutput(this, guardrails: list[Any], result: AgentResponse, messages: list[Message], schema: dict[str, Any] | None) -> None:
+        """Run the finished answer through the output guardrails. A rewrite replaces the answer,
+        in the response and in the conversation."""
+        checked, found = applyGuardrails(guardrails, result.text, "output", this)
+        this.noteFindings(result, found)
+        if checked == result.text:
+            return
+        result.text = checked
+        messages[-1] = Message.assistant(checked)
+        if schema is not None and this.readStructured(result, schema, truncated=False):
+            # A rewrite that broke a structured answer cannot be sent half repaired
+            raise GuardrailBlocked(Finding(found[-1].guardrail, "output", "block",
+                                           "The rewritten answer no longer matches the schema."))
+
+    def noteFindings(this, result: AgentResponse, found: list[Finding]) -> None:
+        for finding in found:
+            result.guardrails.append(finding)
+            Ai.emit("guardrail", {"agent": this, "finding": finding})
 
     def outgoing(this, messages: list[Message], turnStart: int) -> list[Message]:
         """The messages as they are sent: trimmed to maxHistory and, for a grounded agent, with
@@ -618,6 +694,19 @@ class Agent:
         if not problems:
             result.data = coerce(parsed, this.schema)
         return problems
+
+
+def _listOf(value: Any) -> list[Any]:
+    if value is None:
+        return []
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+def _textEvents(text: str) -> Iterator[StreamEvent]:
+    """A finished text as the pieces a stream would have sent: word by word."""
+    words = text.split(" ") if text else []
+    for position, word in enumerate(words):
+        yield StreamEvent("text", text=word if position == len(words) - 1 else word + " ")
 
 
 def _finished(events: Iterator[StreamEvent]) -> AgentResponse:
