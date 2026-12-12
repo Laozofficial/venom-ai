@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.0.2] - 2026-12-12
+
+- `venom make:agent` asks whether the agent runs on Claude or OpenAI (or takes `--provider=claude` / `--provider=openai`) and writes a complete file for that choice: two sample tools, approval, every common setting explained in a comment, and examples of calling it.
+- Tools no longer need type hints. An input's type can be said in plain words in the docstring (`orderNumber (text): ...`, `limit (whole number): ...`, `size (one of small, medium or large): ...`) or is taken from its default value. Type hints still work and win when both are there.
+- The stubs and the examples no longer use return arrows or type hints.
+
 ## [0.0.1]
 
 The first release.

@@ -88,22 +88,79 @@ def _typedDictSchema(typedDict: Any) -> dict[str, Any]:
 
 def schemaForFunction(function: Any) -> dict[str, Any]:
     """The arguments of a function as one object schema. A parameter with a default is optional.
-    A line like `city: The city to look up` in the docstring describes that parameter."""
+    A line like `city: The city to look up` in the docstring describes that parameter. Its type
+    comes from a type hint when there is one, else from the docstring (`city (text): ...`), else
+    from its default value."""
     signature = inspect.signature(function)
     try:
         hints = typing.get_type_hints(function, include_extras=True)
     except Exception:  # noqa: BLE001  (a hint that cannot be resolved is treated as "anything")
         hints = {}
     descriptions = parameterDescriptions(inspect.getdoc(function) or "")
+    wordTypes = parameterTypes(inspect.getdoc(function) or "")
     fields: dict[str, Any] = {}
     required: list[str] = []
     for name, parameter in signature.parameters.items():
         if name in ("this", "self", "cls") or parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
             continue
-        fields[name] = hints.get(name, parameter.annotation)
+        annotation = hints.get(name, parameter.annotation)
+        if annotation is inspect.Parameter.empty:
+            # No type hint: take the type from the docstring, or from the default value
+            annotation = wordTypes.get(name) or _schemaOfDefault(parameter.default)
+        fields[name] = annotation
         if parameter.default is inspect.Parameter.empty:
             required.append(name)
     return _objectSchema(fields, required, descriptions)
+
+
+# The plain words a docstring may use for a type, as in `days (whole number): How many days`
+_TYPE_WORDS = {
+    "string": ("text", "string", "str", "word", "words"),
+    "integer": ("whole number", "integer", "int"),
+    "number": ("number", "decimal", "float"),
+    "boolean": ("yes/no", "yes or no", "true/false", "true or false", "boolean", "bool"),
+    "array": ("list", "array"),
+    "object": ("object", "dict", "dictionary"),
+}
+
+
+def schemaOfWords(words: str) -> dict[str, Any]:
+    """The schema a plain description of a type stands for: 'text', 'whole number', 'yes/no',
+    'list of text', 'one of small, medium, large'. Words that are not understood mean "anything"."""
+    words = " ".join(words.lower().split())
+    if words.startswith("one of "):
+        return {"enum": [choice.strip().strip("'\"") for choice in words[7:].replace(" or ", ",").split(",") if choice.strip()]}
+    for prefix in ("list of ", "array of "):
+        if words.startswith(prefix):
+            inside = words[len(prefix):]
+            # 'list of whole numbers' means the same as 'list of whole number'
+            items = schemaOfWords(inside) or schemaOfWords(inside.removesuffix("s"))
+            return {"type": "array", "items": items} if items else {"type": "array"}
+    for jsonType, names in _TYPE_WORDS.items():
+        if words in names:
+            return {"type": jsonType}
+    return {}
+
+
+def _schemaOfDefault(default: Any) -> dict[str, Any]:
+    """An argument written `limit=5` takes whole numbers; `name='x'` takes text."""
+    for pythonType, jsonType in ((bool, "boolean"), (int, "integer"), (float, "number"), (str, "string"), (list, "array"), (dict, "object")):
+        if isinstance(default, pythonType):
+            return {"type": jsonType}
+    return {}
+
+
+def parameterTypes(docstring: str) -> dict[str, dict[str, Any]]:
+    """The types named in brackets in a docstring: `city (text): The city to look up`."""
+    named: dict[str, dict[str, Any]] = {}
+    for line in docstring.splitlines()[1:]:
+        head, separator, _text = line.strip().lstrip("-* ").partition(":")
+        name, bracket, words = head.partition("(")
+        if separator and bracket and name.strip().isidentifier() and words.rstrip().endswith(")"):
+            described = schemaOfWords(words.rstrip()[:-1])
+            if described:
+                named[name.strip()] = described
+    return named
 
 
 def parameterDescriptions(docstring: str) -> dict[str, str]:

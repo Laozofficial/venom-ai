@@ -33,7 +33,7 @@ from venom_ai.providers.base import Provider
 from venom_ai.providers.fake import FakeProvider
 from venom_ai.tools import Tool, tool
 
-__version__ = "0.0.1"
+__version__ = "0.0.2"
 
 __all__ = [
     "Agent", "AgentResponse", "Ai", "AiError", "AiManager", "ConfigurationError", "ConversationStore",
