@@ -48,7 +48,8 @@ from venom_ai.messages import (
 )
 from venom_ai.providers.base import Provider
 from venom_ai.schema import coerce, schemaFor, validate
-from venom_ai.tools import Tool, asText, asTool
+from venom_ai.tools import Tool, asText, asTools
+from venom_ai.tracing import traced
 
 # Put in front of a grounded agent's instructions. The rule: the model relays what tools
 # returned in this turn and never fills a gap from memory.
@@ -107,6 +108,8 @@ class AgentResponse:
     blocked: bool = False                              # checkInput() refused the message
     ungrounded: list[str] = field(default_factory=list)   # numbers in the answer no tool returned
     guardrails: list[Finding] = field(default_factory=list)   # what the guardrails found, warnings and rewrites included
+    audio: Any = None                                  # the answer as sound, from answerAloud()
+    heard: str | None = None                           # what was understood, when the question was sound
 
     def __str__(this) -> str:
         return this.text
@@ -121,7 +124,13 @@ class AgentResponse:
                 "model": this.model, "provider": this.provider, "conversationId": this.conversationId,
                 "agent": this.agent, "needsConfirmation": this.needsConfirmation,
                 "pending": [action.toDict() for action in this.pending], "escalated": this.escalated,
-                "blocked": this.blocked}
+                "blocked": this.blocked, **this.spoken()}
+
+    def spoken(this) -> dict[str, Any]:
+        """The sound of an answer given aloud, for a JSON response a page can play."""
+        if this.audio is None:
+            return {}
+        return {"audio": this.audio.dataUrl(), "heard": this.heard}
 
     def toResponse(this) -> Any:
         """Returned from a Venom controller, a response is sent as JSON."""
@@ -192,6 +201,10 @@ class Agent:
     outputGuardrails: list[Any] = []
     # What is answered when a guardrail blocks. None raises GuardrailBlocked instead.
     blockedAnswer: str | None = None
+    # The voice this agent speaks and listens with: a name from 'voice.drivers' in config/ai.py,
+    # or a VoiceProvider. None means the default voice. speaker picks the voice it speaks in.
+    voice: Any = None
+    speaker: str | None = None
 
     def __init__(this) -> None:
         this._conversationId: str | None = None
@@ -393,6 +406,36 @@ class Agent:
         """reject(), streamed."""
         return this.run(None, history, streaming=True, decision="reject", reason=reason)
 
+    # Voice --------------------------------------------------------------------------------------
+
+    def voiceProvider(this) -> Any:
+        from venom_ai.voice import Voice, VoiceProvider
+
+        if isinstance(this.voice, VoiceProvider) and Voice._fake is None:
+            return this.voice
+        return Voice.voice(this.voice if isinstance(this.voice, str) else None)
+
+    def speak(this, text: str, **options: Any) -> Any:
+        """Say a text in this agent's voice. Returns an Audio."""
+        return this.voiceProvider().speak(text, this.speaker, **options)
+
+    def listen(this, audio: Any, **options: Any) -> str:
+        """What is said in a recording (bytes, a file path or an upload), as text."""
+        return this.voiceProvider().listen(audio, **options)
+
+    def answerAloud(this, message: Any, history: list[Message] | None = None, images: Any = None) -> AgentResponse:
+        """Run the agent and speak its answer: response.text is what it said, response.audio the
+        sound. message is text, or a recording, which is heard first (response.heard). An action
+        waiting for confirmation is read out too, so the user can say yes."""
+        heard = None
+        if not isinstance(message, str):
+            heard = message = this.listen(message)
+        response = this.prompt(message, history, images)
+        response.heard = heard
+        if response.text:
+            response.audio = this.speak(response.text)
+        return response
+
     def queue(this, text: str, **options: Any) -> Any:
         """Run the agent on the queue instead of in the request. In a Venom app only."""
         from venom_ai.venom import RunAgent
@@ -400,12 +443,13 @@ class Agent:
         return RunAgent.dispatch(f"{type(this).__module__}.{type(this).__qualname__}", text,
                                  conversationId=this._conversationId, **options)
 
+    @traced
     def run(this, text: str | None, history: list[Message] | None, *, streaming: bool, images: Any = None,
             decision: str | None = None, reason: str = "") -> Iterator[StreamEvent]:
         store = (this._store or Ai.memory()) if this._conversationId else None
         loaded = list(history) if history is not None else (store.load(this._conversationId) if store else [])
         messages, state = splitState(loaded)
-        tools = {tool.toolName(): tool for tool in (asTool(candidate) for candidate in this.toolsFor())}
+        tools = {tool.toolName(): tool for tool in asTools(this.toolsFor())}
         if this._consulted:
             # An agent that was asked a question by another agent does not ask a third
             tools = {name: tool for name, tool in tools.items() if not hasattr(tool, "takeUsage")}
@@ -414,7 +458,8 @@ class Agent:
         schema = schemaFor(this.schema) if this.schema is not None else None
         maxSteps = this.maxSteps or int(Ai.config("max_steps", 10) or 10)
         result = AgentResponse(conversationId=this._conversationId, agent=this.agentName())
-        providers = [this.provider, *this.fallback]
+        providerName, modelName = Ai.splitModel(this.model or "") if not this.provider else (this.provider, this.model or "")
+        providers = [providerName, *this.fallback]
         schemaRetriesLeft = this.schemaRetries
         groundingRetriesLeft = 1
         waiting = state.get("pending")
@@ -487,7 +532,7 @@ class Agent:
             # Recalled messages are shown to the model but are not a source a grounded answer may quote
             briefing = (instructions + "\n\n" if instructions and recalled else instructions) + recalled
             request = ProviderRequest(
-                model=this.model or "", messages=this.outgoing(messages, turnStart),
+                model=modelName, messages=this.outgoing(messages, turnStart),
                 instructions=(GROUNDING + "\n" + briefing) if this.grounded else briefing,
                 tools=[] if atLimit else list(tools.values()), schema=schema, maxTokens=this.maxTokens,
                 temperature=this.temperature, effort=this.effort, options=dict(this.options))

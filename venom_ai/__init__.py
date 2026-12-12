@@ -111,3 +111,12 @@ __all__ += [
     "Reranker", "Retriever", "SemanticRecall", "SqliteVectorStore", "TokenLimit", "ToolCallFilter", "VectorMatch",
     "VectorQueryTool", "vectorQueryTool", "VectorStore", "WorkingMemory",
 ]
+
+# MCP, tracing, voice and the playground -------------------------------------------------------
+from venom_ai.mcp import Mcp, McpClient, McpDisconnected, McpError, McpServer, McpTimeout, McpTool  # noqa: E402
+from venom_ai.tracing import Exporter, MemoryExporter, Span, Tracer, Tracing  # noqa: E402
+from venom_ai.voice import Audio, FakeVoice, OpenAiVoice, Voice, VoiceProvider  # noqa: E402
+
+__all__ += ["Audio", "Exporter", "FakeVoice", "Mcp", "McpClient", "McpDisconnected", "McpError", "McpServer", "McpTimeout",
+            "McpTool", "MemoryExporter", "OpenAiVoice", "Span", "Tracer", "Tracing", "Voice", "VoiceProvider"]
+# End of MCP, tracing, voice and the playground ------------------------------------------------

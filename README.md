@@ -31,6 +31,7 @@ The agent sends the message to the model. When the model asks for `orderStatus`,
 ```bash
 pip install "venom-ai[anthropic]"    # Claude
 pip install "venom-ai[openai]"       # OpenAI, or any server that speaks the same API
+pip install "venom-ai[gemini]"       # Google Gemini
 ```
 
 In a Venom app:
@@ -59,7 +60,11 @@ Put `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env`. You bring your own key; t
 | **Conversations** | `agent.conversation(id)` remembers earlier messages, in files or a database table. |
 | **Memory** | `workingMemory` is a note the agent keeps about each user; `semanticRecall` brings back older messages about the same thing; `maxHistoryTokens` keeps the history inside a budget. |
 | **Documents and search** | `Document.fromMarkdown(text).chunk()`, `Ai.embed(text)`, vector stores in memory, SQLite or pgvector, and `Retriever(...).asTool()` so an agent answers from your own documents. |
-| **Providers** | Claude and OpenAI, chosen in config. Switch with one line; mix per agent. |
+| **Providers** | Claude, OpenAI, Gemini, and Groq, Mistral, OpenRouter, Ollama or any server that speaks OpenAI's API. `model = 'groq/llama-3.3-70b-versatile'` picks both at once. |
+| **MCP** | `McpClient.stdio(...)` or `McpClient.http(...)` in an agent's `tools` gives it every tool of that MCP server. `McpServer` offers your tools and agents to other programs; `venom ai:mcp` serves them. |
+| **Tracing** | Spans for every run, model call (model, tokens, time) and tool call, to the log, a JSON lines file or OpenTelemetry. Off and free until you add an exporter. |
+| **Voice** | `Voice.speak(text)`, `Voice.listen(recording)` and `agent.answerAloud(recording)`. |
+| **Playground** | `/ai/playground` while `APP_DEBUG` is on: chat with your agents and read their traces. Never registered in production. |
 | **Staying up** | Rate limits and dropped connections are retried; `fallback = ['openai']` moves to another provider. |
 | **The queue** | `agent.queue(text)` runs the agent in the background. |
 | **Tests** | `Ai.fake([...])` answers from a script. No test ever calls a real model. |

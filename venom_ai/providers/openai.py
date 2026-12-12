@@ -79,7 +79,7 @@ class OpenAiProvider(Provider):
                              getattr(completion, "model", ""))
 
     def stream(this, request: ProviderRequest) -> Iterator[str | ProviderResponse]:
-        arguments = {**this.arguments(request), "stream": True, "stream_options": {"include_usage": True}}
+        arguments = this.streamArguments(request)
         text: list[str] = []
         partialCalls: dict[int, dict[str, str]] = {}
         finishReason, refusal, usage, model = None, None, None, ""
@@ -109,6 +109,10 @@ class OpenAiProvider(Provider):
         calls = [ToolCall(partial["id"], partial["name"], _arguments(partial["arguments"]))
                  for _index, partial in sorted(partialCalls.items())]
         yield this.response("".join(text), calls, finishReason, refusal, usage, model)
+
+    def streamArguments(this, request: ProviderRequest) -> dict[str, Any]:
+        """The arguments of a streamed call: the usual ones, and a request for the token counts."""
+        return {**this.arguments(request), "stream": True, "stream_options": {"include_usage": True}}
 
     def arguments(this, request: ProviderRequest) -> dict[str, Any]:
         arguments: dict[str, Any] = {"model": request.model or this.defaultModel(),

@@ -23,6 +23,11 @@ from venom_ai.providers.fake import FakeProvider
 from venom_ai.vectors import MemoryVectorStore, VectorStore
 
 
+# Servers whose own model names already look like 'maker/model'. With one of them as the
+# default provider, a model name is never split into a provider and a model.
+MODEL_ROUTERS = ("openrouter", "together", "fireworks", "openai-compatible")
+
+
 def defaultConfig() -> dict[str, Any]:
     """What is used when nothing was configured: keys and models from the environment."""
     return {
@@ -122,6 +127,8 @@ class AiManager:
     def makeProvider(this, name: str) -> Provider:
         settings = this.config(f"providers.{name}")
         if settings is None:
+            settings = this.wellKnown(name)
+        if settings is None:
             known = ", ".join(sorted(this.config("providers", {}))) or "none"
             raise ConfigurationError(f"No AI provider named '{name}' is configured. Configured providers: {known}.")
         driver = settings.get("driver", name)
@@ -135,7 +142,43 @@ class AiManager:
             from venom_ai.providers.openai import OpenAiProvider
 
             return OpenAiProvider(settings)
-        raise ConfigurationError(f"There is no AI driver named '{driver}'. Use 'anthropic' or 'openai', or add one with Ai.extend().")
+        if driver == "gemini":
+            from venom_ai.providers.gemini import GeminiProvider
+
+            return GeminiProvider(settings)
+        from venom_ai.providers.compatible import PRESETS, OpenAiCompatibleProvider
+
+        if driver in PRESETS or driver == "openai-compatible":
+            return OpenAiCompatibleProvider(settings)
+        raise ConfigurationError(f"There is no AI driver named '{driver}'. Use 'anthropic', 'openai', 'gemini', "
+                                 f"'openai-compatible' or one of {', '.join(sorted(PRESETS))}, or add one with Ai.extend().")
+
+    def wellKnown(this, name: str) -> dict[str, Any] | None:
+        """The settings of a provider that is not in config/ai.py but is known by name, read
+        from the environment: 'gemini' (GEMINI_API_KEY), 'groq' (GROQ_API_KEY) and the rest."""
+        if name in ("anthropic", "openai"):
+            return defaultConfig()["providers"][name]
+        if name == "gemini":
+            return {"driver": "gemini", "key": os.environ.get("GEMINI_API_KEY"), "model": os.environ.get("GEMINI_MODEL")}
+        from venom_ai.providers.compatible import presetSettings
+
+        return presetSettings(name)
+
+    def splitModel(this, model: str) -> tuple[str | None, str]:
+        """'groq/llama-3.3-70b-versatile' is the groq provider and its model. The part before
+        the first slash is a provider only when one by that name is configured or well known;
+        otherwise the whole text is the model's name, as with 'meta-llama/Llama-3' on OpenRouter."""
+        name, slash, rest = (model or "").partition("/")
+        if not slash or not name or not rest:
+            return None, model or ""
+        default = str(this.config("default", "") or "")
+        defaultDriver = str((this.config(f"providers.{default}") or {}).get("driver") or default)
+        if defaultDriver in MODEL_ROUTERS and name != default:
+            # A server that routes to many makers names its models 'maker/model' itself
+            return None, model
+        if this.config(f"providers.{name}") is not None or this.wellKnown(name) is not None:
+            return name, rest
+        return None, model
 
     # Testing ------------------------------------------------------------------------------------
 

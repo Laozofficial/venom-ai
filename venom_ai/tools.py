@@ -192,6 +192,19 @@ def asTool(candidate: Any) -> Tool:
     raise TypeError(f"{candidate!r} is not a tool. List a function, a Tool class or a Tool instance.")
 
 
+def asTools(candidates: Any) -> list[Tool]:
+    """Every Tool in what an agent lists. Most entries are one tool; something that offers
+    several, such as an McpClient, hands them all over through its toTools()."""
+    found: list[Tool] = []
+    for candidate in candidates:
+        offers = getattr(candidate, "toTools", None)
+        if callable(offers) and not isinstance(candidate, type):
+            found.extend(offers())
+        else:
+            found.append(asTool(candidate))
+    return found
+
+
 def asText(value: Any) -> str:
     """A tool's return value as text for the model: strings as they are, models and
     collections through their own toDict() or toArray(), everything else as JSON."""
