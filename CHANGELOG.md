@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.0.5] - 2026-12-12
+
+- **Workflows.** `Workflow` runs steps you arrange with `then`, `parallel`, `branch`, `foreach`, `dowhile` and `dountil`: functions marked `@step`, agents, tools and other workflows. Steps retry, check their input and output, and stream events. A step can suspend with `flow.suspend(...)`; the run is saved and `Workflow.resume(runId, data)` carries on later, in another request. Runs are kept in memory or in files. `venom make:workflow Name`.
+- **Networks.** `Network` is a supervisor that hands parts of a task to member agents, workflows and tools until the task is done, within a step limit. `response.delegations` says who did what.
+- **Guardrails.** `inputGuardrails` and `outputGuardrails` on an agent or a network, with `RedactPii`, `DetectPromptInjection`, `LimitLength`, `NormalizeUnicode`, `BlockWords` and the model-backed `Moderate`, each able to block, warn or rewrite. `GuardrailBlocked`, or `blockedAnswer` instead.
+- **Memory.** `workingMemory` is a note the agent keeps about each user or conversation and updates through a built-in tool; `semanticRecall` brings back older messages about the same thing; `maxHistoryTokens` and `historyProcessors` keep the history within a budget.
+- **Documents and search.** `Ai.embed()`, `Document.fromText/fromMarkdown/fromHtml/fromJson(...).chunk(...)`, vector stores in memory, SQLite or pgvector with metadata filters, `Retriever`, `GraphRetriever`, rerankers and `vectorQueryTool()` so an agent answers from your own documents.
+- **MCP.** `McpClient.stdio(...)` and `McpClient.http(...)` give an agent every tool of an MCP server; `McpServer` offers your tools and agents to other programs, over stdio (`venom ai:mcp`) or a route.
+- **Tracing.** Spans for each run, model call and tool call, sent to the log, a JSON lines file or OpenTelemetry. Nothing is recorded until an exporter is set.
+- **Voice.** `Voice.speak()`, `Voice.listen()` and `agent.answerAloud()`, on OpenAI's speech models.
+- **More providers.** Gemini, and any server that speaks OpenAI's API: Groq, Mistral, OpenRouter, Ollama, DeepSeek, Together, Fireworks and xAI. `model = 'groq/llama-3.3-70b-versatile'` picks the provider and the model in one name.
+- **Playground.** `/ai/playground` while `APP_DEBUG` is on and the app is not in production: chat with your agents and read their traces.
+- New extras: `gemini`, `otel` and `pgvector`.
+
 ## [0.0.4] - 2026-12-12
 
 - `images=` takes an uploaded file from a Venom request as it is, and one picture or a list of them.
