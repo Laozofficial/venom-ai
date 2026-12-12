@@ -48,7 +48,12 @@ Put `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env`. You bring your own key; t
 | | |
 |---|---|
 | **Tools** | A function with a docstring that describes its inputs in plain words. Arguments are checked before it runs. A tool that fails is reported to the model, not raised. |
-| **Approval** | `needsApproval = True` on a tool, `approve()` on the agent: refunds and emails do not happen on the model's word alone. |
+| **Confirmed actions** | `@tool(writes=True)`: the agent stops and asks the user, and `agent.confirm()` runs exactly what was shown. `approve()` can also refuse or send it to a person. |
+| **Context and permissions** | `agent.using(user=user)` reaches every tool that asks for `context`; `permission='refund-orders'` is checked in code. |
+| **Grounded answers** | `grounded = True`: the agent states only what a tool returned, and a number from nowhere is sent back. |
+| **Routers** | `Router` sends each message to one of several agents; an agent can also ask another agent. |
+| **Images** | `agent.prompt(text, images=[...])` on Claude and OpenAI. |
+| **Evals** | `venom ai:eval` checks the real model calls the right tools and invents nothing. |
 | **Structured answers** | `schema = Review` (a dataclass) and read `response.data`. An answer that does not fit is sent back for correction. |
 | **Streaming** | `agent.stream(text)` yields text as it is written. `streamResponse(...)` sends it to the browser. |
 | **Conversations** | `agent.conversation(id)` remembers earlier messages, in files or a database table. |

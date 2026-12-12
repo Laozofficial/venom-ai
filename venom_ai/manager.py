@@ -160,6 +160,16 @@ class AiManager:
         this._memory = store
         return this
 
+    # Sandbox ------------------------------------------------------------------------------------
+
+    sandboxed: bool = False
+
+    def sandbox(this, on: bool = True) -> AiManager:
+        """In sandbox mode a tool marked writes=True is not run: it returns its sample instead.
+        Everything else, the confirmation step included, works as usual. For demos and staging."""
+        this.sandboxed = bool(on)
+        return this
+
     # Events -------------------------------------------------------------------------------------
 
     def listen(this, listener: Callable[[str, dict[str, Any]], Any]) -> AiManager:

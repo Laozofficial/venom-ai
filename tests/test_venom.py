@@ -11,7 +11,14 @@ from venom_console import Application as ConsoleApplication  # noqa: E402
 from venom_console.output import Output  # noqa: E402
 
 from venom_ai import Agent, Ai, ToolCall, tool  # noqa: E402
-from venom_ai.commands import AiInstallCommand, MakeAgentCommand, MakeToolCommand  # noqa: E402
+from venom_ai.commands import (  # noqa: E402
+    AiEvalCommand,
+    AiInstallCommand,
+    MakeAgentCommand,
+    MakeEvalCommand,
+    MakeRouterCommand,
+    MakeToolCommand,
+)
 from venom_ai.venom import AiServiceProvider, RunAgent, serverSentEvents, streamResponse  # noqa: E402
 
 
@@ -38,7 +45,7 @@ def console(tmp_path, monkeypatch):
     stdout, stderr = io.StringIO(), io.StringIO()
     app = ConsoleApplication("Test", "0", Output(stdout, stderr, color=False))
     app._discovered = True
-    app.add(AiInstallCommand, MakeAgentCommand, MakeToolCommand)
+    app.add(AiInstallCommand, MakeAgentCommand, MakeToolCommand, MakeRouterCommand, MakeEvalCommand, AiEvalCommand)
     return app, stdout, stderr, tmp_path
 
 
@@ -92,10 +99,13 @@ def test_make_agent_writes_a_file_for_the_chosen_provider(console, flag, provide
         [ToolCall("1", "lookUpOrder", {"orderNumber": "1042"}), ToolCall("2", "refundOrder", {"orderNumber": "1042", "reason": "late"})],
         "Sorry, I could not find that order.",
     ])
-    response = agentClass().prompt("Refund order 1042")
-    assert response.text == "Sorry, I could not find that order."
+    agent = agentClass().conversation()
+    response = agent.prompt("Refund order 1042")
+    # The refund waits for the user's yes; the lookup ran
+    assert response.needsConfirmation and response.pending[0].tool == "refundOrder"
+    assert agent.confirm().text == "Sorry, I could not find that order."
     fake.assertToolResult("lookUpOrder", containing="There is no order numbered 1042.")
-    fake.assertToolResult("refundOrder", containing="approved by a member of staff")
+    fake.assertToolResult("refundOrder", containing="Order 1042 was refunded.")
     sent = fake.requests[0].tools[0]
     assert sent.toolParameters()["properties"]["orderNumber"] == {"type": "string", "description": "The order number the customer gave."}
 
@@ -112,6 +122,29 @@ def test_make_agent_asks_which_provider_when_it_is_not_given(console, monkeypatc
     assert app.run(["make:agent", "Billing"]) == 0
     assert "provider = 'anthropic'" in (folder / "app/Ai/Agents/BillingAgent.py").read_text()
     assert app.run(["make:agent", "Other", "--provider=banana"]) == 1
+
+
+def test_make_router_and_the_eval_commands(console):
+    app, stdout, stderr, folder = console
+    assert app.run(["ai:eval"]) == 1
+    assert app.run(["make:router", "HelpDesk"]) == 0 and app.run(["make:eval", "Support"]) == 0
+    router = (folder / "app/Ai/Routers/HelpDesk.py").read_text()
+    assert "class HelpDesk(Router):" in router and "->" not in router
+    exec(compile(router, "HelpDesk.py", "exec"), {})
+    # An eval file that names no agent is reported, not run
+    assert app.run(["ai:eval"]) == 1 and "does not say which agent" in stderr.getvalue() + stdout.getvalue()
+
+    evalFile = folder / "app/Ai/Evals/Support.py"
+    evalFile.write_text(evalFile.read_text().replace("agent = None", "from venom_ai import Agent, tool" + chr(10) + chr(10) + chr(10)
+        + "@tool" + chr(10) + "def lookUpOrder(orderNumber):" + chr(10) + "    return 'never runs'" + chr(10) + chr(10) + chr(10)
+        + "@tool(writes=True)" + chr(10) + "def refundOrder(orderNumber):" + chr(10) + "    return 'never runs'" + chr(10) + chr(10) + chr(10)
+        + "class agent(Agent):" + chr(10) + "    tools = [lookUpOrder, refundOrder]" + chr(10)))
+    Ai.fake([ToolCall("1", "lookUpOrder", {"orderNumber": "1042"}), "Order 1042 has shipped.",
+             ToolCall("2", "refundOrder", {"orderNumber": "1042"})])
+    assert app.run(["ai:eval"]) == 0 and "2 of 2 cases passed" in stdout.getvalue()
+    Ai.fake([ToolCall("1", "lookUpOrder", {"orderNumber": "1042"}), "It cost 99,000.", "I refunded it."])
+    assert app.run(["ai:eval", "support"]) == 1
+    assert "The answer states 99000, which no tool returned." in stdout.getvalue() + stderr.getvalue()
 
 
 def test_the_stream_is_sent_as_server_sent_events():

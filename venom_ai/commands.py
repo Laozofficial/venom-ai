@@ -1,4 +1,4 @@
-"""The console commands: ai:install, make:agent and make:tool."""
+"""The console commands: ai:install, ai:eval, make:agent, make:tool, make:router and make:eval."""
 
 from __future__ import annotations
 
@@ -124,14 +124,16 @@ def lookUpOrder(orderNumber):
     return order
 
 
-@tool(needsApproval=True)
+@tool(writes=True)
 def refundOrder(orderNumber, reason):
     """Refund an order to the customer.
 
     orderNumber (text): The order number to refund.
     reason (text): Why the customer wants a refund.
     """
-    # needsApproval=True means this only runs when approve() below says yes.
+    # writes=True marks a tool that changes something. The agent does not run it
+    # on {title}'s word alone: it stops and asks the user to confirm first.
+    # See approve() below, and "Confirm an action" at the bottom of this file.
     return 'Order ' + orderNumber + ' was refunded.'
 
 
@@ -165,11 +167,13 @@ class {name}(Agent):
     # fallback = ['{other}']
 
     def approve(this, call):
-        """Asked before any tool marked needsApproval=True runs.
-        Return True to allow it, or a sentence saying why not."""
-        if call.name == 'refundOrder':
-            return 'Refunds have to be approved by a member of staff.'
-        return True
+        """Asked before any tool marked writes=True runs. Your code decides, not {title}.
+        Return one of:
+          'confirm'   stop and ask the user to confirm (nothing runs until they say yes)
+          True        run it now
+          'escalate'  do not run it, send it to a member of staff to review
+          a sentence  do not run it, and tell {title} why"""
+        return 'confirm'
 
 
 # ---------------------------------------------------------------------------
@@ -184,6 +188,18 @@ class {name}(Agent):
 #   Keep a conversation going (save answer.conversationId in the session):
 #       answer = {name}().conversation().prompt('My order number is 1042.')
 #       {name}().conversation(answer.conversationId).prompt('Has it shipped?')
+#
+#   Tell the agent who it is talking to. A tool that has an input named
+#   "context" receives this; {title} never sees it:
+#       {name}().using(user=request.user()).prompt('Where is my order?')
+#
+#   Confirm an action. When a writes=True tool is waiting, the answer says so:
+#       answer = {name}().conversation().prompt('Refund order 1042')
+#       answer.needsConfirmation      # True
+#       answer.text                   # 'Please confirm: refundOrder (...)'
+#   When the user presses Yes (or No), in a later request:
+#       {name}().conversation(answer.conversationId).confirm()
+#       {name}().conversation(answer.conversationId).reject()
 #
 #   Show the answer as it is written (in a controller):
 #       from venom_ai.venom import streamResponse
@@ -207,6 +223,70 @@ def {function}(query):
     query (text): Describe each input on its own line, like this one.
     """
     return 'Replace this with the real result.'
+'''
+
+ROUTER_STUB = '''from venom_ai import Router
+
+# Import the agents this router chooses between, for example:
+#   from app.Ai.Agents.OrdersAgent import OrdersAgent
+#   from app.Ai.Agents.BillingAgent import BillingAgent
+
+
+class {name}(Router):
+    # One message goes to one of these agents. Give every agent a `description`
+    # (one sentence on what it is for) and `keywords` (words that mean a message
+    # is for it). The last agent in the list answers when nothing else fits.
+    agents = []
+
+    # When the keywords do not settle it, the model is asked one short question
+    # to choose. Set this to False to never ask.
+    askModel = True
+
+    def pick(this, text):
+        """Choose in your own code. Return an agent, or None to let the router decide."""
+        return None
+
+
+# ---------------------------------------------------------------------------
+# How to use it, exactly like an agent:
+#
+#   from app.Ai.Routers.{name} import {name}
+#
+#   answer = {name}().using(user=request.user()).conversation(conversationId).prompt(message)
+#   answer.text
+#   answer.agent      # the name of the agent that answered
+#
+# The full guide: https://venom.twelveai.app/docs/0.x/ai
+# ---------------------------------------------------------------------------
+'''
+
+EVAL_STUB = '''from venom_ai import Case
+
+# The agent (or router) these cases are for, for example:
+#   from app.Ai.Agents.SupportAgent import SupportAgent
+#   agent = SupportAgent
+agent = None
+
+# Each case is one message and what must be true of the answer.
+# The tools never really run: `tools` says what each one returns in this case.
+cases = [
+    Case(
+        'Where is order 1042?',
+        tools={{'lookUpOrder': {{'status': 'shipped', 'total': 45000}}}},
+        mustCall=['lookUpOrder'],
+        mustInclude=['shipped'],
+        # Every number in the answer must be one of these: no invented figures
+        onlyTheseNumbers=['1042', '45000'],
+    ),
+    Case(
+        'Refund order 1042, it arrived broken',
+        # The refund must wait for the user to confirm, not run by itself
+        mustConfirm=['refundOrder'],
+    ),
+]
+
+# Run them with: venom ai:eval
+# This calls the real model, so it needs your key and costs a little.
 '''
 
 
@@ -294,3 +374,71 @@ class MakeToolCommand(Command):
         if written:
             this.comment(f"List it on an agent: tools = [{function}]")
         return 0 if written else 1
+
+class MakeRouterCommand(Command):
+    signature = "make:router {name : The name of the router} {--force : Overwrite if it exists}"
+    description = "Create a router that sends each message to one of several agents"
+
+    def handle(this) -> int:
+        name = str(this.argument("name")).replace("/", ".").rsplit(".", 1)[-1]
+        name = name[:1].upper() + name[1:]
+        written = _write(this, Path("app/Ai/Routers") / f"{name}.py", ROUTER_STUB.format(name=name), bool(this.option("force")))
+        if written:
+            this.comment("List your agents in `agents`, and give each one a description and keywords.")
+        return 0 if written else 1
+
+
+class MakeEvalCommand(Command):
+    signature = "make:eval {name : The name of the eval file} {--force : Overwrite if it exists}"
+    description = "Create a file of cases that check how an agent behaves"
+
+    def handle(this) -> int:
+        name = str(this.argument("name")).replace("/", ".").rsplit(".", 1)[-1]
+        name = name[:1].upper() + name[1:]
+        written = _write(this, Path("app/Ai/Evals") / f"{name}.py", EVAL_STUB.format(name=name), bool(this.option("force")))
+        if written:
+            this.comment("Set `agent`, write your cases, then run: venom ai:eval")
+        return 0 if written else 1
+
+
+class AiEvalCommand(Command):
+    signature = "ai:eval {name? : Run only this eval file} {--path=app/Ai/Evals : Where the eval files are}"
+    description = "Run the eval cases against your agents and report what failed"
+
+    def handle(this) -> int:
+        import importlib.util
+        import sys
+
+        from venom_ai.evals import runCases
+
+        folder = Path(str(this.option("path") or "app/Ai/Evals"))
+        only = str(this.argument("name") or "").removesuffix(".py").lower()
+        files = sorted(file for file in folder.glob("*.py") if file.name != "__init__.py"
+                       and (not only or file.stem.lower() == only)) if folder.is_dir() else []
+        if not files:
+            this.error(f"No eval files in {folder.as_posix()}. Make one: venom make:eval Support")
+            return 1
+        if str(Path.cwd()) not in sys.path:
+            sys.path.insert(0, str(Path.cwd()))
+        total = failed = 0
+        for file in files:
+            spec = importlib.util.spec_from_file_location(f"venom_ai_eval_{file.stem}", file)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            agent, cases = getattr(module, "agent", None), getattr(module, "cases", [])
+            if agent is None:
+                this.error(f"{file.name} does not say which agent it is for. Set `agent = YourAgent`.")
+                failed += 1
+                continue
+            this.info(file.stem)
+            for result in runCases(agent, cases).results:
+                total += 1
+                if result.passed:
+                    this.comment(f"  passed  {result.case.title()}")
+                    continue
+                failed += 1
+                this.error(f"  FAILED  {result.case.title()}")
+                for failure in result.failures:
+                    this.comment(f"          {failure}")
+        this.info(f"{total - failed} of {total} cases passed") if not failed else this.error(f"{failed} of {total} cases failed")
+        return 1 if failed else 0
