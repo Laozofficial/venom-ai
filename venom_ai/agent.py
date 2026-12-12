@@ -24,7 +24,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
+from venom_ai.agent_memory import RESERVED_PREFIX, TokenLimit, applyProcessors, ownerKey
 from venom_ai.exceptions import MaxStepsExceeded, ModelRefused, ProviderError, RateLimited, StructuredOutputError
+from venom_ai.guardrails import Finding, GuardrailBlocked, applyGuardrails
 from venom_ai.manager import Ai
 from venom_ai.memory import ConversationStore, trimHistory
 from venom_ai.messages import (
@@ -46,7 +48,8 @@ from venom_ai.messages import (
 )
 from venom_ai.providers.base import Provider
 from venom_ai.schema import coerce, schemaFor, validate
-from venom_ai.tools import Tool, asText, asTool
+from venom_ai.tools import Tool, asText, asTools
+from venom_ai.tracing import traced
 
 # Put in front of a grounded agent's instructions. The rule: the model relays what tools
 # returned in this turn and never fills a gap from memory.
@@ -104,6 +107,9 @@ class AgentResponse:
     escalated: bool = False                            # an action was sent to a person for review
     blocked: bool = False                              # checkInput() refused the message
     ungrounded: list[str] = field(default_factory=list)   # numbers in the answer no tool returned
+    guardrails: list[Finding] = field(default_factory=list)   # what the guardrails found, warnings and rewrites included
+    audio: Any = None                                  # the answer as sound, from answerAloud()
+    heard: str | None = None                           # what was understood, when the question was sound
 
     def __str__(this) -> str:
         return this.text
@@ -118,7 +124,13 @@ class AgentResponse:
                 "model": this.model, "provider": this.provider, "conversationId": this.conversationId,
                 "agent": this.agent, "needsConfirmation": this.needsConfirmation,
                 "pending": [action.toDict() for action in this.pending], "escalated": this.escalated,
-                "blocked": this.blocked}
+                "blocked": this.blocked, **this.spoken()}
+
+    def spoken(this) -> dict[str, Any]:
+        """The sound of an answer given aloud, for a JSON response a page can play."""
+        if this.audio is None:
+            return {}
+        return {"audio": this.audio.dataUrl(), "heard": this.heard}
 
     def toResponse(this) -> Any:
         """Returned from a Venom controller, a response is sent as JSON."""
@@ -155,6 +167,17 @@ class Agent:
     effort: str | None = None
     # How many past messages are sent with a new one. None sends the whole conversation.
     maxHistory: int | None = None
+    # About how many tokens of the conversation are sent at most. The oldest turns are left out
+    # first; the message being answered always goes. None sets no budget.
+    maxHistoryTokens: int | None = None
+    # Run over the earlier turns before they are sent: TokenLimit, ToolCallFilter, or your own
+    # process(history, turn). They change what the model sees, never what is stored.
+    historyProcessors: list[Any] = []
+    # A WorkingMemory: a note about the user (or the conversation) that the agent reads in every
+    # answer and updates through a tool.
+    workingMemory: Any = None
+    # A SemanticRecall: older messages about what the user just said are shown to the model again.
+    semanticRecall: Any = None
     # Extra arguments passed to the provider's own call, for features only one provider has.
     options: dict[str, Any] = {}
     # How many times the model is asked to correct a structured answer that does not fit.
@@ -172,6 +195,16 @@ class Agent:
     answerAtStepLimit: bool = False
     # True: tools marked writes=True are not run and return their sample. See also Ai.sandbox().
     sandbox: bool = False
+    # Guardrails: checks run on the user's message before the model sees it, and on the answer
+    # before the user does. See venom_ai.guardrails.
+    inputGuardrails: list[Any] = []
+    outputGuardrails: list[Any] = []
+    # What is answered when a guardrail blocks. None raises GuardrailBlocked instead.
+    blockedAnswer: str | None = None
+    # The voice this agent speaks and listens with: a name from 'voice.drivers' in config/ai.py,
+    # or a VoiceProvider. None means the default voice. speaker picks the voice it speaks in.
+    voice: Any = None
+    speaker: str | None = None
 
     def __init__(this) -> None:
         this._conversationId: str | None = None
@@ -180,6 +213,8 @@ class Agent:
         this._consulted = False
         this._stubs: dict[str, Any] = {}
         this._routed: str | None = None
+        this._guards: dict[str, list[Any]] = {"input": [], "output": []}
+        this._owner: Any = None
 
     def using(this, **context: Any) -> Agent:
         """Give the agent what this request is about: the signed-in user, an order, a tenant.
@@ -187,11 +222,33 @@ class Agent:
         this.context = {**this.__dict__.get("context", {}), **context}
         return this
 
+    def guard(this, input: Any = None, output: Any = None) -> Agent:
+        """Add guardrails for this call, after the ones the class lists:
+        agent.guard(input=[RedactPii()], output=[LimitLength(2000)])."""
+        added = this.__dict__.get("_guards") or {"input": [], "output": []}
+        this._guards = {"input": [*added["input"], *_listOf(input)], "output": [*added["output"], *_listOf(output)]}
+        return this
+
+    def guardrailsFor(this, where: str) -> list[Any]:
+        """The guardrails for 'input' or 'output': the class's own, then the ones added with guard()."""
+        listed = this.inputGuardrails if where == "input" else this.outputGuardrails
+        return [*listed, *(this.__dict__.get("_guards") or {}).get(where, [])]
+
     def agentName(this) -> str:
         if this.name:
             return this.name
         className = type(this).__name__
         return (className[:-5] if className.endswith("Agent") and len(className) > 5 else className).lower()
+
+    def forUser(this, user: Any) -> Agent:
+        """Say whose memory this is: a user, or a user's id. Working memory and semantic recall
+        kept per user are filed under it. Without it, context['user'] is used when there is one."""
+        this._owner = user
+        return this
+
+    def memoryOwner(this) -> str | None:
+        """The id that per-user memory is kept under, or None when the agent knows no user."""
+        return ownerKey(this.__dict__.get("_owner")) or ownerKey(this.__dict__.get("context", {}).get("user"))
 
     # What a subclass may override ---------------------------------------------------------------
 
@@ -247,15 +304,72 @@ class Agent:
     def conversation(this, conversationId: str | None = None, store: ConversationStore | None = None) -> Agent:
         """Remember this conversation: earlier messages are loaded before the model is called
         and the new ones saved after. With no id, a new one is made; read it from response.conversationId."""
+        if conversationId and str(conversationId).startswith(RESERVED_PREFIX):
+            raise ValueError(f"A conversation id may not start with '{RESERVED_PREFIX}': working memory is kept under such ids.")
         this._conversationId = conversationId or uuid.uuid4().hex
         this._store = store
         return this
 
     def forget(this) -> Agent:
-        """Delete the stored messages of the current conversation."""
+        """Delete the stored messages of the current conversation, and what was kept for
+        recalling them. Working memory kept for this one conversation goes too."""
         if this._conversationId:
             (this._store or Ai.memory()).forget(this._conversationId)
+            if this.semanticRecall is not None:
+                this.semanticRecall.forget(this._conversationId)
+            if this.workingMemory is not None and this.workingMemory.scope == "conversation":
+                this.workingMemory.forget(this)
         return this
+
+    # Memory -------------------------------------------------------------------------------------
+
+    def readWorkingMemory(this) -> Any:
+        """What the agent has kept in its working memory: text for a template, a dict for a schema."""
+        if this.workingMemory is None:
+            raise ValueError(f"{type(this).__name__} has no working memory. Set workingMemory = WorkingMemory(...) on it.")
+        return this.workingMemory.read(this)
+
+    def writeWorkingMemory(this, value: Any) -> Agent:
+        """Set the working memory from code: at sign-up, say, with what you already know of the user."""
+        if this.workingMemory is None:
+            raise ValueError(f"{type(this).__name__} has no working memory. Set workingMemory = WorkingMemory(...) on it.")
+        this.workingMemory.write(this, value)
+        return this
+
+    def forgetWorkingMemory(this) -> Agent:
+        if this.workingMemory is not None:
+            this.workingMemory.forget(this)
+        return this
+
+    def memoryTools(this) -> list[Tool]:
+        """The tools memory adds to the agent's own: the one that updates working memory, when
+        there is somewhere to keep it."""
+        memory = this.workingMemory
+        return [memory.tool(this)] if memory is not None and memory.key(this) is not None else []
+
+    def withMemory(this, instructions: str) -> str:
+        """The instructions, with the working memory under them."""
+        memory = this.workingMemory
+        if memory is None or memory.key(this) is None:
+            return instructions
+        return (instructions + "\n\n" if instructions else "") + memory.instructions(this)
+
+    def recalled(this, messages: list[Message], turnStart: int) -> str:
+        """Older messages about what the user just said, as a block for the instructions.
+        Empty without semanticRecall, or when nothing older is relevant."""
+        if this.semanticRecall is None or not messages:
+            return ""
+        sent = {id(message) for message in this.outgoing(messages, turnStart)}
+        visibleFrom = next((position for position, message in enumerate(messages)
+                            if message.role == USER and id(message) in sent), turnStart)
+        return this.semanticRecall.recall(this, messages[turnStart].text, messages, visibleFrom)
+
+    def processors(this) -> list[Any]:
+        """What runs over the earlier turns before they are sent."""
+        processors = list(this.historyProcessors)
+        if this.maxHistoryTokens:
+            processors.append(TokenLimit(this.maxHistoryTokens))
+        return processors
 
     def pendingActions(this) -> list[PendingAction]:
         """The actions of the current conversation that wait for a yes, if any."""
@@ -292,6 +406,36 @@ class Agent:
         """reject(), streamed."""
         return this.run(None, history, streaming=True, decision="reject", reason=reason)
 
+    # Voice --------------------------------------------------------------------------------------
+
+    def voiceProvider(this) -> Any:
+        from venom_ai.voice import Voice, VoiceProvider
+
+        if isinstance(this.voice, VoiceProvider) and Voice._fake is None:
+            return this.voice
+        return Voice.voice(this.voice if isinstance(this.voice, str) else None)
+
+    def speak(this, text: str, **options: Any) -> Any:
+        """Say a text in this agent's voice. Returns an Audio."""
+        return this.voiceProvider().speak(text, this.speaker, **options)
+
+    def listen(this, audio: Any, **options: Any) -> str:
+        """What is said in a recording (bytes, a file path or an upload), as text."""
+        return this.voiceProvider().listen(audio, **options)
+
+    def answerAloud(this, message: Any, history: list[Message] | None = None, images: Any = None) -> AgentResponse:
+        """Run the agent and speak its answer: response.text is what it said, response.audio the
+        sound. message is text, or a recording, which is heard first (response.heard). An action
+        waiting for confirmation is read out too, so the user can say yes."""
+        heard = None
+        if not isinstance(message, str):
+            heard = message = this.listen(message)
+        response = this.prompt(message, history, images)
+        response.heard = heard
+        if response.text:
+            response.audio = this.speak(response.text)
+        return response
+
     def queue(this, text: str, **options: Any) -> Any:
         """Run the agent on the queue instead of in the request. In a Venom app only."""
         from venom_ai.venom import RunAgent
@@ -299,22 +443,46 @@ class Agent:
         return RunAgent.dispatch(f"{type(this).__module__}.{type(this).__qualname__}", text,
                                  conversationId=this._conversationId, **options)
 
+    @traced
     def run(this, text: str | None, history: list[Message] | None, *, streaming: bool, images: Any = None,
             decision: str | None = None, reason: str = "") -> Iterator[StreamEvent]:
         store = (this._store or Ai.memory()) if this._conversationId else None
         loaded = list(history) if history is not None else (store.load(this._conversationId) if store else [])
         messages, state = splitState(loaded)
-        tools = {tool.toolName(): tool for tool in (asTool(candidate) for candidate in this.toolsFor())}
+        tools = {tool.toolName(): tool for tool in asTools(this.toolsFor())}
         if this._consulted:
             # An agent that was asked a question by another agent does not ask a third
             tools = {name: tool for name, tool in tools.items() if not hasattr(tool, "takeUsage")}
+        for memoryTool in this.memoryTools():
+            tools.setdefault(memoryTool.toolName(), memoryTool)
         schema = schemaFor(this.schema) if this.schema is not None else None
         maxSteps = this.maxSteps or int(Ai.config("max_steps", 10) or 10)
         result = AgentResponse(conversationId=this._conversationId, agent=this.agentName())
-        providers = [this.provider, *this.fallback]
+        providerName, modelName = Ai.splitModel(this.model or "") if not this.provider else (this.provider, this.model or "")
+        providers = [providerName, *this.fallback]
         schemaRetriesLeft = this.schemaRetries
         groundingRetriesLeft = 1
-        waiting = state.pop("pending", None)
+        waiting = state.get("pending")
+        outputGuardrails = this.guardrailsFor("output")
+        # An answer that is checked before the user sees it cannot be shown while it is written:
+        # its text is held back and sent once the output guardrails have passed it
+        holdText = streaming and bool(outputGuardrails)
+
+        if decision is None:
+            try:
+                text, found = applyGuardrails(this.guardrailsFor("input"), text or "", "input", this)
+            except GuardrailBlocked as blocked:
+                Ai.emit("guardrail", {"agent": this, "finding": blocked.finding})
+                if this.blockedAnswer is None:
+                    raise
+                # The blocked message is not kept: the conversation stays as it was
+                result.text, result.blocked, result.messages = this.blockedAnswer, True, loaded
+                result.guardrails.append(blocked.finding)
+                yield from _textEvents(this.blockedAnswer if streaming else "")
+                yield StreamEvent("done", response=result)
+                return
+            this.noteFindings(result, found)
+        state.pop("pending", None)
 
         if decision is not None:
             if not waiting:
@@ -349,6 +517,7 @@ class Agent:
                 yield StreamEvent("done", response=result)
                 return
         turnStart = max((index for index, message in enumerate(messages) if message.role == USER), default=0)
+        recalled = this.recalled(messages, turnStart)
 
         while True:
             atLimit = result.steps >= maxSteps
@@ -359,10 +528,12 @@ class Agent:
                     "Raise maxSteps, or give it fewer or broader tools.", result)
             if atLimit:
                 messages.append(Message.user("Reply now using only the tool results above."))
-            instructions = this.instructionsFor()
+            instructions = this.withMemory(this.instructionsFor())
+            # Recalled messages are shown to the model but are not a source a grounded answer may quote
+            briefing = (instructions + "\n\n" if instructions and recalled else instructions) + recalled
             request = ProviderRequest(
-                model=this.model or "", messages=this.outgoing(messages, turnStart),
-                instructions=(GROUNDING + "\n" + instructions) if this.grounded else instructions,
+                model=modelName, messages=this.outgoing(messages, turnStart),
+                instructions=(GROUNDING + "\n" + briefing) if this.grounded else briefing,
                 tools=[] if atLimit else list(tools.values()), schema=schema, maxTokens=this.maxTokens,
                 temperature=this.temperature, effort=this.effort, options=dict(this.options))
             Ai.emit("prompting", {"agent": this, "request": request, "step": result.steps + 1})
@@ -370,7 +541,7 @@ class Agent:
             for piece in this.callProvider(providers, request, streaming):
                 if isinstance(piece, ProviderResponse):
                     answer = piece
-                else:
+                elif not holdText:
                     yield StreamEvent("text", text=piece)
             assert answer is not None
             result.steps += 1
@@ -443,12 +614,47 @@ class Agent:
         if replacement:
             result.text = replacement
             messages[-1] = Message.assistant(replacement)
+        if outputGuardrails:
+            try:
+                this.guardOutput(outputGuardrails, result, messages, schema)
+            except GuardrailBlocked as blocked:
+                Ai.emit("guardrail", {"agent": this, "finding": blocked.finding})
+                # The answer that was stopped is not kept either: the conversation remembers
+                # only that something was withheld
+                result.text, result.data, result.blocked = this.blockedAnswer or "This answer was withheld.", None, True
+                result.guardrails.append(blocked.finding)
+                messages[-1] = Message.assistant(result.text)
+                result.messages = this.remember(store, messages, state)
+                if this.blockedAnswer is None:
+                    blocked.response = result
+                    raise
+            if holdText:
+                yield from _textEvents(result.text)
         result.messages = this.remember(store, messages, state)
         yield StreamEvent("done", response=result)
 
+    def guardOutput(this, guardrails: list[Any], result: AgentResponse, messages: list[Message], schema: dict[str, Any] | None) -> None:
+        """Run the finished answer through the output guardrails. A rewrite replaces the answer,
+        in the response and in the conversation."""
+        checked, found = applyGuardrails(guardrails, result.text, "output", this)
+        this.noteFindings(result, found)
+        if checked == result.text:
+            return
+        result.text = checked
+        messages[-1] = Message.assistant(checked)
+        if schema is not None and this.readStructured(result, schema, truncated=False):
+            # A rewrite that broke a structured answer cannot be sent half repaired
+            raise GuardrailBlocked(Finding(found[-1].guardrail, "output", "block",
+                                           "The rewritten answer no longer matches the schema."))
+
+    def noteFindings(this, result: AgentResponse, found: list[Finding]) -> None:
+        for finding in found:
+            result.guardrails.append(finding)
+            Ai.emit("guardrail", {"agent": this, "finding": finding})
+
     def outgoing(this, messages: list[Message], turnStart: int) -> list[Message]:
-        """The messages as they are sent: trimmed to maxHistory and, for a grounded agent, with
-        the tool results of earlier turns marked as history."""
+        """The messages as they are sent: trimmed to maxHistory, passed through the history
+        processors and, for a grounded agent, with the tool results of earlier turns marked as history."""
         if this.grounded:
             marked = []
             for index, message in enumerate(messages):
@@ -457,7 +663,13 @@ class Agent:
                                                        else _EARLIER + old.content, old.isError) for old in message.toolResults])
                 marked.append(message)
             messages = marked
-        return list(trimHistory(messages, this.maxHistory))
+        trimmed = list(trimHistory(messages, this.maxHistory))
+        processors = this.processors()
+        if not processors:
+            return trimmed
+        # Only the earlier turns are theirs to change: the turn being answered always goes whole
+        turnAt = max(turnStart - (len(messages) - len(trimmed)), 0)
+        return applyProcessors(processors, trimmed[:turnAt], trimmed[turnAt:]) + trimmed[turnAt:]
 
     def groundingSources(this, messages: list[Message], turnStart: int, instructions: str) -> list[str]:
         """Where a number in the answer may come from: this turn's tool results, what the user
@@ -478,6 +690,8 @@ class Agent:
         state = dict(state or {})
         if this._routed:
             state["agent"] = this._routed
+        if this.semanticRecall is not None and store is not None:
+            this.semanticRecall.remember(this, messages, state)
         kept = [*messages, Message.state(state)] if state else list(messages)
         if store is not None and this._conversationId:
             store.save(this._conversationId, kept, type(this).__name__)
@@ -618,6 +832,19 @@ class Agent:
         if not problems:
             result.data = coerce(parsed, this.schema)
         return problems
+
+
+def _listOf(value: Any) -> list[Any]:
+    if value is None:
+        return []
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+def _textEvents(text: str) -> Iterator[StreamEvent]:
+    """A finished text as the pieces a stream would have sent: word by word."""
+    words = text.split(" ") if text else []
+    for position, word in enumerate(words):
+        yield StreamEvent("text", text=word if position == len(words) - 1 else word + " ")
 
 
 def _finished(events: Iterator[StreamEvent]) -> AgentResponse:

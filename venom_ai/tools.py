@@ -183,9 +183,26 @@ def asTool(candidate: Any) -> Tool:
 
     if isinstance(candidate, Agent) or (isinstance(candidate, type) and issubclass(candidate, Agent)):
         return AgentTool(candidate)
+    from venom_ai.workflows import Workflow, WorkflowTool
+
+    if isinstance(candidate, Workflow) or (isinstance(candidate, type) and issubclass(candidate, Workflow)):
+        return WorkflowTool(candidate)
     if callable(candidate):
         return FunctionTool(candidate)
     raise TypeError(f"{candidate!r} is not a tool. List a function, a Tool class or a Tool instance.")
+
+
+def asTools(candidates: Any) -> list[Tool]:
+    """Every Tool in what an agent lists. Most entries are one tool; something that offers
+    several, such as an McpClient, hands them all over through its toTools()."""
+    found: list[Tool] = []
+    for candidate in candidates:
+        offers = getattr(candidate, "toTools", None)
+        if callable(offers) and not isinstance(candidate, type):
+            found.extend(offers())
+        else:
+            found.append(asTool(candidate))
+    return found
 
 
 def asText(value: Any) -> str:

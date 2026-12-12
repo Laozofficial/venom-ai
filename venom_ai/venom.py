@@ -28,17 +28,37 @@ class AiServiceProvider:
         Ai.resolveConfigUsing(lambda: this.appConfig(config))
 
     def boot(this) -> None:
-        pass
+        from venom.support.config import config
+
+        settings = config("ai") or {}
+        # 'tracing': {'exporters': ['log', 'file']} in config/ai.py turns tracing on
+        if settings.get("tracing"):
+            from venom_ai.tracing import Tracing
+
+            Tracing.stop()
+            Tracing.configure(settings["tracing"], storagePath=this.app.storagePath)
+        # The playground: only while developing, and never when config/ai.py says 'playground': False
+        if settings.get("playground", True) is not False:
+            from venom_ai.playground import Playground, developing
+
+            if developing(config):
+                options = settings.get("playground") if isinstance(settings.get("playground"), dict) else {}
+                this.playground = Playground(path=options.get("path") or "/ai/playground", config=config)
+                this.playground.register()
 
     def appConfig(this, config: Any) -> dict[str, Any] | None:
         """config/ai.py when the app has one (`venom ai:install` writes it), else the defaults
-        read from the environment. A file store with no path keeps its files in storage/."""
+        read from the environment. A file store, or a SQLite vector store, with no path keeps
+        its files in storage/."""
         settings = config("ai")
         if not settings:
             return None
         memory = settings.get("memory") or {}
         if memory.get("store") == "file" and not memory.get("path"):
             settings = {**settings, "memory": {**memory, "path": str(this.app.storagePath("framework", "ai"))}}
+        vectors = settings.get("vectors") or {}
+        if vectors.get("store") == "sqlite" and not vectors.get("path"):
+            settings = {**settings, "vectors": {**vectors, "path": str(this.app.storagePath("framework", "ai", "vectors.sqlite"))}}
         return settings
 
 
