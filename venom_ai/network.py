@@ -220,7 +220,7 @@ class Network:
     def events(this, text: str | None, history: list[Message] | None, images: Any, *, streaming: bool,
                decision: str | None = None, reason: str = "") -> Iterator[StreamEvent]:
         members = this.members()
-        kinds = {member.toolName(): (kind, getattr(member, "member", None) or member.toolName()) for kind, member in members}
+        kinds = {member.toolName(): (kind, _memberName(member)) for kind, member in members}
         delegations: list[Delegation] = []
         running = this.supervisor(members).run(text, history, streaming=streaming, images=images, decision=decision, reason=reason)
         for event in running:
@@ -235,6 +235,15 @@ class Network:
                 values = {one.name: getattr(event.response, one.name) for one in dataclasses.fields(AgentResponse)}
                 event = StreamEvent(event.type, response=NetworkResponse(**values, delegations=list(delegations)))
             yield event
+
+
+def _memberName(member: Tool) -> str:
+    """The name a delegation is recorded under: the agent's or the workflow's own, else the tool's."""
+    if isinstance(member, MemberTool):
+        return member.member
+    if isinstance(member, WorkflowTool):
+        return member.workflow.workflowName()
+    return member.toolName()
 
 
 def _finished(events: Iterator[StreamEvent]) -> NetworkResponse:
