@@ -128,7 +128,7 @@ class GeminiProvider(Provider):
             elif message.role == ASSISTANT:
                 if message.provider == this.name and message.raw:
                     # Gemini's own parts go back exactly as they came: it checks the signatures on them
-                    converted.append({"role": "model", "parts": message.raw})
+                    converted.append({"role": "model", "parts": [_restored(part) for part in message.raw]})
                     continue
                 parts = [{"text": message.text}] if message.text else []
                 for call in message.toolCalls:
@@ -224,6 +224,20 @@ def _parts(chunk: Any) -> list[Any]:
 def _plainPart(part: Any) -> Any:
     dump = getattr(part, "model_dump", None)
     return dump(mode="json", exclude_none=True) if callable(dump) else part
+
+
+def _restored(part: Any) -> Any:
+    """A part kept as JSON, ready to go back: the SDK reads a thought signature, and the bytes
+    of an inline file, as bytes, and JSON kept them as base64 text."""
+    if not isinstance(part, dict):
+        return part
+    part = dict(part)
+    if isinstance(part.get("thought_signature"), str):
+        part["thought_signature"] = base64.b64decode(part["thought_signature"])
+    inline = part.get("inline_data")
+    if isinstance(inline, dict) and isinstance(inline.get("data"), str):
+        part["inline_data"] = {**inline, "data": base64.b64decode(inline["data"])}
+    return part
 
 
 def _count(usage: Any, name: str) -> int:
