@@ -150,6 +150,10 @@ class AnthropicProvider(Provider):
                     blocks.append({"type": "tool_use", "id": call.id, "name": call.name, "input": call.arguments})
                 if blocks:
                     converted.append({"role": "assistant", "content": blocks})
+            elif message.images:
+                blocks = [{"type": "image", "source": {"type": "url", "url": image.url} if image.url else
+                           {"type": "base64", "media_type": image.mediaType, "data": image.data}} for image in message.images]
+                converted.append({"role": "user", "content": [*blocks, {"type": "text", "text": message.text or "See the attached image."}]})
             else:
                 converted.append({"role": "user", "content": message.text})
         return converted

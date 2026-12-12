@@ -145,6 +145,10 @@ class OpenAiProvider(Provider):
                         "name": call.name, "arguments": json.dumps(call.arguments)}} for call in message.toolCalls]
                 if entry["content"] is not None or message.toolCalls:
                     converted.append(entry)
+            elif message.images:
+                converted.append({"role": "user", "content": [
+                    {"type": "text", "text": message.text or "See the attached image."},
+                    *({"type": "image_url", "image_url": {"url": image.dataUrl()}} for image in message.images)]})
             else:
                 converted.append({"role": "user", "content": message.text})
         return converted

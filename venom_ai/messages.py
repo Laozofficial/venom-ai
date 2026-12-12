@@ -6,12 +6,18 @@ turns it into that provider's own shape.
 
 from __future__ import annotations
 
+import base64
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 USER = "user"
 ASSISTANT = "assistant"
 TOOL = "tool"
+# Not a turn of the conversation: what the agent itself has to remember between requests
+# (an action waiting for a yes, which agent a router chose). Never sent to a provider.
+STATE = "state"
 
 # Why a model stopped, in venom-ai's own words. Each driver maps its provider's reasons to these.
 STOP_END = "end"            # it finished its answer
@@ -47,6 +53,57 @@ class ToolResult:
 
 
 @dataclass
+class PendingAction:
+    """A tool call that is waiting for the user to say yes. Nothing has been done yet."""
+
+    id: str
+    tool: str
+    arguments: dict[str, Any] = field(default_factory=dict)
+    summary: str = ""
+
+    def toDict(this) -> dict[str, Any]:
+        return {"id": this.id, "tool": this.tool, "arguments": this.arguments, "summary": this.summary}
+
+
+_IMAGE_SIGNATURES = ((b"\x89PNG", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF8", "image/gif"), (b"RIFF", "image/webp"))
+_IMAGE_SUFFIXES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+
+
+@dataclass
+class Image:
+    """A picture sent with a message: a receipt, a screenshot, a photo of a form."""
+
+    data: str = ""                # base64, when the picture itself is sent
+    mediaType: str = "image/png"
+    url: str = ""                 # or a public address the provider fetches
+
+    @classmethod
+    def of(cls, source: Any) -> Image:
+        """An Image from a file path, raw bytes, an http(s) address, a data: URL, or an upload
+        (anything with read())."""
+        if isinstance(source, Image):
+            return source
+        if isinstance(source, str) and source.startswith(("http://", "https://")):
+            return cls(url=source)
+        if isinstance(source, str) and source.startswith("data:"):
+            head, _, data = source.partition(",")
+            return cls(data=data, mediaType=head[5:].split(";")[0] or "image/png")
+        if isinstance(source, (str, Path)):
+            path = Path(source)
+            return cls(data=base64.b64encode(path.read_bytes()).decode("ascii"),
+                       mediaType=_IMAGE_SUFFIXES.get(path.suffix.lower(), "image/png"))
+        if hasattr(source, "read"):
+            source = source.read()
+        if isinstance(source, (bytes, bytearray)):
+            kind = next((mediaType for signature, mediaType in _IMAGE_SIGNATURES if bytes(source[:8]).startswith(signature)), "image/png")
+            return cls(data=base64.b64encode(bytes(source)).decode("ascii"), mediaType=kind)
+        raise TypeError("An image is a file path, bytes, an http(s) address, a data: URL or an upload.")
+
+    def dataUrl(this) -> str:
+        return this.url or f"data:{this.mediaType};base64,{this.data}"
+
+
+@dataclass
 class Message:
     """One turn of a conversation.
 
@@ -61,10 +118,21 @@ class Message:
     toolResults: list[ToolResult] = field(default_factory=list)
     provider: str | None = None
     raw: Any = None
+    images: list[Image] = field(default_factory=list)
 
     @classmethod
-    def user(cls, text: str) -> Message:
-        return cls(USER, text)
+    def user(cls, text: str, images: Any = None) -> Message:
+        return cls(USER, text, images=[Image.of(image) for image in (images or [])])
+
+    @classmethod
+    def state(cls, values: dict[str, Any]) -> Message:
+        return cls(STATE, json.dumps(values, default=str))
+
+    def stateValues(this) -> dict[str, Any]:
+        try:
+            return dict(json.loads(this.text or "{}"))
+        except ValueError:
+            return {}
 
     @classmethod
     def assistant(cls, text: str = "", toolCalls: list[ToolCall] | None = None) -> Message:
@@ -76,6 +144,10 @@ class Message:
 
     def toDict(this) -> dict[str, Any]:
         stored: dict[str, Any] = {"role": this.role, "text": this.text}
+        if this.images:
+            # Pictures are sent once and not kept: a stored conversation stays small
+            note = f"[The user attached {len(this.images)} image(s) with this message.]"
+            stored["text"] = f"{this.text}\n{note}" if this.text else note
         if this.toolCalls:
             stored["toolCalls"] = [call.toDict() for call in this.toolCalls]
         if this.toolResults:
@@ -157,7 +229,9 @@ class StreamEvent:
     """One thing that happened while an agent streamed its answer.
 
     type is 'text' (a piece of the answer), 'tool_call' (a tool is about to run), 'tool_result'
-    (it ran), or 'done' (the run is over; response is the full AgentResponse).
+    (it ran), 'agent' (a router chose an agent; text is its name), 'confirmation' (an action is
+    waiting for a yes; response is the AgentResponse), 'reset' (the answer so far is being
+    replaced by a corrected one), or 'done' (the run is over; response is the full AgentResponse).
     """
 
     type: str
@@ -173,7 +247,12 @@ class StreamEvent:
             return {"type": "tool_call", "tool": this.toolCall.name, "arguments": this.toolCall.arguments}
         if this.type == "tool_result" and this.toolResult is not None:
             return {"type": "tool_result", "tool": this.toolResult.name, "isError": this.toolResult.isError}
-        if this.type == "done" and this.response is not None:
-            return {"type": "done", "text": this.response.text, "data": this.response.data,
-                    "usage": this.response.usage.toDict()}
+        if this.type == "agent":
+            return {"type": "agent", "agent": this.text}
+        if this.type in ("done", "confirmation") and this.response is not None:
+            return {"type": this.type, "text": this.response.text, "data": this.response.data,
+                    "usage": this.response.usage.toDict(), "agent": this.response.agent,
+                    "conversationId": this.response.conversationId,
+                    "pending": [action.toDict() for action in this.response.pending],
+                    "escalated": this.response.escalated}
         return {"type": this.type}

@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [0.0.3] - 2026-12-12
+
+- **Tools that change something are confirmed by the user.** Mark a tool `@tool(writes=True)` and the agent stops and asks before it runs. `response.needsConfirmation` and `response.pending` say what is waiting; `agent.confirm()` runs exactly what was shown and `agent.reject()` runs nothing. The action waits in the stored conversation, so the yes can come in a later request. `approve()` may now return `'confirm'`, `True`, `'escalate'` or a refusal.
+- **Context.** `agent.using(user=request.user())` hands the request's user to the agent, and any tool with an input named `context` receives it. The model never sees it.
+- **Permissions.** `@tool(permission='refund-orders')` is checked before every call, against the context user's `can()` or the agent's `permissions` list.
+- **Grounded answers.** `grounded = True` tells the model to state only what a tool returned in this turn, marks older tool results as history, and sends an answer back once when it states a number no tool returned.
+- **Routers.** A `Router` sends each message to one of several agents: by your own `pick()`, then keywords, then one short question to the model, then a fallback. Follow-ups stay with the same agent. `venom make:router HelpDesk`.
+- **Agents as tools.** List an agent in another agent's `tools` and the first can ask the second a question. The agent that is asked can read but not write.
+- **Images.** `agent.prompt(text, images=[...])` sends pictures to Claude or OpenAI: bytes, a path, an address or an upload.
+- **Guardrails.** `checkInput()` and `checkOutput()` on an agent, `maxToolCalls`, and `answerAtStepLimit = True` to end in an answer at the step limit instead of an error.
+- **Evals.** `Case(...)` and `venom ai:eval` check the real model's behaviour with stubbed tools and plain-code checks: tools called, confirmation asked, text included, and no invented numbers. `venom make:eval Support`.
+- **Sandbox mode.** `Ai.sandbox()` makes every `writes=True` tool return its `sample` instead of running.
+- `make:agent` writes its sample refund tool with `writes=True` and shows how to confirm it.
+- New stream events: `confirmation`, `agent` and `reset`. New `Ai.listen` events: `confirmation_required`, `escalated`, `ungrounded` and `routed`.
+- `needsApproval=True` keeps working as before.
+
 ## [0.0.2] - 2026-12-12
 
 - `venom make:agent` asks whether the agent runs on Claude or OpenAI (or takes `--provider=claude` / `--provider=openai`) and writes a complete file for that choice: two sample tools, approval, every common setting explained in a comment, and examples of calling it.

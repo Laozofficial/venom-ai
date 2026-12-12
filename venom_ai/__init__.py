@@ -15,6 +15,7 @@
 """
 
 from venom_ai.agent import Agent, AgentResponse
+from venom_ai.evals import Case, Report, runCase, runCases
 from venom_ai.exceptions import (
     AiError,
     ConfigurationError,
@@ -28,17 +29,18 @@ from venom_ai.exceptions import (
 )
 from venom_ai.manager import Ai, AiManager
 from venom_ai.memory import ConversationStore, DatabaseStore, FileStore, MemoryStore
-from venom_ai.messages import Message, ProviderRequest, ProviderResponse, StreamEvent, ToolCall, ToolResult, Usage
+from venom_ai.messages import Image, Message, PendingAction, ProviderRequest, ProviderResponse, StreamEvent, ToolCall, ToolResult, Usage
 from venom_ai.providers.base import Provider
 from venom_ai.providers.fake import FakeProvider
-from venom_ai.tools import Tool, tool
+from venom_ai.router import Router
+from venom_ai.tools import AgentTool, Tool, tool
 
-__version__ = "0.0.2"
+__version__ = "0.0.3"
 
 __all__ = [
-    "Agent", "AgentResponse", "Ai", "AiError", "AiManager", "ConfigurationError", "ConversationStore",
-    "DatabaseStore", "FakeProvider", "FileStore", "MaxStepsExceeded", "MemoryStore", "Message", "ModelRefused",
-    "Provider", "ProviderError", "ProviderRequest", "ProviderResponse", "RateLimited", "StrayRequest",
-    "StreamEvent", "StructuredOutputError", "Tool", "ToolCall", "ToolError", "ToolResult", "Usage",
-    "__version__", "tool",
+    "Agent", "AgentResponse", "AgentTool", "Ai", "AiError", "AiManager", "Case", "ConfigurationError",
+    "ConversationStore", "DatabaseStore", "FakeProvider", "FileStore", "Image", "MaxStepsExceeded",
+    "MemoryStore", "Message", "ModelRefused", "PendingAction", "Provider", "ProviderError", "ProviderRequest",
+    "ProviderResponse", "RateLimited", "Report", "Router", "runCase", "runCases", "StrayRequest", "StreamEvent",
+    "StructuredOutputError", "Tool", "tool", "ToolCall", "ToolError", "ToolResult", "Usage", "__version__",
 ]

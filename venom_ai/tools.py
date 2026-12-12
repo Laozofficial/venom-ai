@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -42,6 +43,13 @@ class Tool:
     # True means the agent asks its approve() before running this tool: for refunds, emails,
     # deletions and anything else that should not happen on the model's word alone.
     needsApproval: bool = False
+    # True for a tool that changes something: sends, pays, deletes, updates. The agent stops
+    # and asks the user to confirm before it runs, unless the agent's approve() says otherwise.
+    writes: bool = False
+    # A permission the agent must have to call this tool, such as 'orders:refund'.
+    permission: str = ""
+    # What a writing tool returns in sandbox mode, where nothing is really changed.
+    sample: Any = None
 
     def handle(this, **arguments: Any) -> Any:
         raise NotImplementedError(f"{type(this).__name__} needs a handle() method.")
@@ -57,7 +65,19 @@ class Tool:
             return this.parameters
         return schemaForFunction(this.handle)
 
-    def run(this, call: ToolCall) -> ToolResult:
+    def target(this) -> Callable[..., Any]:
+        """The code that does the work: handle(), or the function behind a @tool."""
+        return this.handle
+
+    def wantsContext(this) -> bool:
+        """A tool that names an input `context` is given the agent's context: the current user
+        and whatever else the controller passed with agent.using(...)."""
+        try:
+            return "context" in inspect.signature(this.target()).parameters
+        except (TypeError, ValueError):
+            return False
+
+    def run(this, call: ToolCall, context: dict[str, Any] | None = None) -> ToolResult:
         """Check the arguments, call handle(), and turn whatever happens into a result the model
         can read. A tool never takes the whole run down: a failure is reported to the model."""
         if "__invalid_arguments__" in call.arguments:
@@ -66,7 +86,8 @@ class Tool:
         if problems:
             return ToolResult(call.id, call.name, "The arguments were not valid: " + " ".join(problems), isError=True)
         try:
-            return ToolResult(call.id, call.name, asText(this.handle(**call.arguments)))
+            extra = {"context": context if context is not None else {}} if this.wantsContext() else {}
+            return ToolResult(call.id, call.name, asText(this.handle(**call.arguments, **extra)))
         except ToolError as error:
             return ToolResult(call.id, call.name, str(error) or "The tool failed.", isError=True)
         except Exception as error:  # noqa: BLE001  (the model is told; the agent decides whether to log)
@@ -80,11 +101,14 @@ class FunctionTool(Tool):
     """A function wrapped as a tool. Calling it calls the function, so it still works as code."""
 
     def __init__(this, function: Callable[..., Any], *, name: str | None = None, description: str | None = None,
-                 needsApproval: bool = False) -> None:
+                 needsApproval: bool = False, writes: bool = False, permission: str = "", sample: Any = None) -> None:
         this.function = function
         this.name = name or function.__name__
         this.description = description or summaryOf(inspect.getdoc(function) or "")
         this.needsApproval = needsApproval
+        this.writes = writes
+        this.permission = permission
+        this.sample = sample
         this.__name__ = function.__name__
         this.__doc__ = function.__doc__
 
@@ -94,17 +118,59 @@ class FunctionTool(Tool):
     def toolParameters(this) -> dict[str, Any]:
         return schemaForFunction(this.function)
 
+    def target(this) -> Callable[..., Any]:
+        return this.function
+
     def __call__(this, *args: Any, **kwargs: Any) -> Any:
         return this.function(*args, **kwargs)
 
 
 def tool(function: Callable[..., Any] | None = None, *, name: str | None = None, description: str | None = None,
-         needsApproval: bool = False) -> Any:
-    """Mark a function as a tool. Its name, docstring and type hints become what the model sees."""
+         needsApproval: bool = False, writes: bool = False, permission: str = "", sample: Any = None) -> Any:
+    """Mark a function as a tool. Its name, docstring and inputs become what the model sees.
+    writes=True marks a tool that changes something, so the user is asked before it runs."""
     def wrap(target: Callable[..., Any]) -> FunctionTool:
-        return FunctionTool(target, name=name, description=description, needsApproval=needsApproval)
+        return FunctionTool(target, name=name, description=description, needsApproval=needsApproval,
+                            writes=writes, permission=permission, sample=sample)
 
     return wrap(function) if function is not None else wrap
+
+
+class AgentTool(Tool):
+    """Another agent, used as a tool: the first agent asks it one question and gets its answer
+    back as data. The agent that is asked may look things up but may not change anything, and
+    cannot ask a third agent in turn."""
+
+    def __init__(this, agent: Any, *, name: str | None = None, description: str | None = None) -> None:
+        this.agent = agent
+        agentClass = agent if isinstance(agent, type) else type(agent)
+        this.name = name or "ask_" + _snake(agentClass.__name__)
+        this.description = description or getattr(agentClass, "description", "") or summaryOf(inspect.getdoc(agentClass) or "") \
+            or f"Ask the {agentClass.__name__} one question and get its answer."
+        this.usages: list[Any] = []
+        this._lock = threading.Lock()
+
+    def toolParameters(this) -> dict[str, Any]:
+        return {"type": "object", "properties": {"question": {
+            "type": "string", "description": "The question to ask, with every detail the other agent needs."}},
+            "required": ["question"], "additionalProperties": False}
+
+    def handle(this, question: str, context: dict[str, Any] | None = None) -> str:
+        import copy
+
+        asked = this.agent() if isinstance(this.agent, type) else copy.copy(this.agent)
+        asked._conversationId, asked._store = None, None
+        asked._consulted = True
+        asked.using(**(context or {}))
+        response = asked.prompt(question)
+        with this._lock:
+            this.usages.append(response.usage)
+        return f"{asked.agentName()} answered: {response.text}"
+
+    def takeUsage(this) -> list[Any]:
+        with this._lock:
+            taken, this.usages = this.usages, []
+        return taken
 
 
 def asTool(candidate: Any) -> Tool:
@@ -113,6 +179,10 @@ def asTool(candidate: Any) -> Tool:
         return candidate
     if isinstance(candidate, type) and issubclass(candidate, Tool):
         return candidate()
+    from venom_ai.agent import Agent
+
+    if isinstance(candidate, Agent) or (isinstance(candidate, type) and issubclass(candidate, Agent)):
+        return AgentTool(candidate)
     if callable(candidate):
         return FunctionTool(candidate)
     raise TypeError(f"{candidate!r} is not a tool. List a function, a Tool class or a Tool instance.")

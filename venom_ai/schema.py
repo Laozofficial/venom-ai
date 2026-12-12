@@ -101,7 +101,7 @@ def schemaForFunction(function: Any) -> dict[str, Any]:
     fields: dict[str, Any] = {}
     required: list[str] = []
     for name, parameter in signature.parameters.items():
-        if name in ("this", "self", "cls") or parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
+        if name in ("this", "self", "cls", "context") or parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
             continue
         annotation = hints.get(name, parameter.annotation)
         if annotation is inspect.Parameter.empty:

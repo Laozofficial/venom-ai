@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "venom-ai"
-version = "0.0.2"
+version = "0.0.3"
 description = "AI agents for Venom: agents, tools, structured answers, streaming, memory and test fakes, on Claude or OpenAI."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -43,6 +43,9 @@ venom_ai = "venom_ai.venom:AiServiceProvider"
 "ai:install" = "venom_ai.commands:AiInstallCommand"
 "make:agent" = "venom_ai.commands:MakeAgentCommand"
 "make:tool" = "venom_ai.commands:MakeToolCommand"
+"make:router" = "venom_ai.commands:MakeRouterCommand"
+"make:eval" = "venom_ai.commands:MakeEvalCommand"
+"ai:eval" = "venom_ai.commands:AiEvalCommand"
 
 [tool.hatch.build.targets.wheel]
 packages = ["venom_ai"]
