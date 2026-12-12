@@ -159,6 +159,36 @@ def test_the_stream_is_sent_as_server_sent_events():
     assert events[-1]["text"] == "It shipped."
 
 
+def test_a_stream_can_be_sent_as_plain_text_and_a_confirmation_can_be_streamed():
+    import asyncio
+
+    from venom_ai.venom import streamText
+
+    Ai.fake([ToolCall("1", "orderStatus", {"orderNumber": "1042"}), "It shipped."])
+    response = streamText(QueuedAgent().stream("Where is it?"))
+    assert response.media_type.startswith("text/plain")
+
+    async def read():
+        return "".join([piece if isinstance(piece, str) else piece.decode() async for piece in response.body_iterator])
+
+    assert asyncio.run(read()) == "It shipped."
+
+    @tool(writes=True)
+    def cancelOrder(orderNumber):
+        return "Cancelled."
+
+    class Canceller(Agent):
+        tools = [cancelOrder]
+
+    Ai.fake([ToolCall("1", "cancelOrder", {"orderNumber": "7"}), "It is cancelled.", ToolCall("2", "cancelOrder", {"orderNumber": "8"}), "Left as it is."])
+    agent = Canceller().conversation()
+    assert [event.type for event in agent.stream("Cancel 7")][-2:] == ["confirmation", "done"]
+    confirmed = [event.type for event in agent.streamConfirm()]
+    assert confirmed[:3] == ["tool_call", "tool_result", "text"] and confirmed[-1] == "done"
+    agent.prompt("Cancel 8")
+    assert list(agent.streamReject("no"))[-1].response.text == "Left as it is."
+
+
 def test_a_stream_that_breaks_tells_the_browser_without_the_details():
     def broken():
         yield from QueuedAgent().stream("Hi")

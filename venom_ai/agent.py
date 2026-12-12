@@ -288,6 +288,10 @@ class Agent:
         """confirm(), streamed."""
         return this.run(None, history, streaming=True, decision="confirm")
 
+    def streamReject(this, reason: str = "", history: list[Message] | None = None) -> Iterator[StreamEvent]:
+        """reject(), streamed."""
+        return this.run(None, history, streaming=True, decision="reject", reason=reason)
+
     def queue(this, text: str, **options: Any) -> Any:
         """Run the agent on the queue instead of in the request. In a Venom app only."""
         from venom_ai.venom import RunAgent

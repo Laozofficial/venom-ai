@@ -179,6 +179,12 @@ class Router:
     def reject(this, reason: str = "") -> AgentResponse:
         return this.waitingAgent().reject(reason)
 
+    def streamConfirm(this) -> Iterator[StreamEvent]:
+        return this.waitingAgent().streamConfirm()
+
+    def streamReject(this, reason: str = "") -> Iterator[StreamEvent]:
+        return this.waitingAgent().streamReject(reason)
+
     def pendingActions(this) -> list[Any]:
         name = this.current()
         return this.agentFor(name).pendingActions() if name in this.named() else []

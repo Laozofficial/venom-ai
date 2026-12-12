@@ -359,6 +359,30 @@ def test_an_image_is_sent_to_each_provider_in_its_own_shape_and_not_kept():
     assert stored.images == [] and "attached 1 image" in stored.text
 
 
+def test_one_upload_or_a_list_of_uploads_can_be_given_as_images():
+    class Upload:
+        """What request.file('photo') gives a controller."""
+
+        def __init__(this, content, mimeType):
+            this.content, this.mimeType = content, mimeType
+
+        def get(this):
+            return this.content
+
+        def getMimeType(this):
+            return this.mimeType
+
+    png = bytes([0x89]) + b"PNG" + bytes([13, 10, 26, 10]) + b"0" * 8
+    jpeg = bytes([0xFF, 0xD8, 0xFF]) + b"0" * 8
+    fake = Ai.fake(["One.", "Two.", "None."])
+    Agent().prompt("Read this", images=Upload(jpeg, "image/jpeg"))
+    Agent().prompt("Compare these", images=[Upload(png, "image/png"), Upload(jpeg, None), png])
+    Agent().prompt("No picture", images=[])
+    assert [image.mediaType for image in fake.requests[0].messages[-1].images] == ["image/jpeg"]
+    assert [image.mediaType for image in fake.requests[1].messages[-1].images] == ["image/png", "image/jpeg", "image/png"]
+    assert fake.requests[2].messages[-1].images == []
+
+
 # Evals --------------------------------------------------------------------------------------------
 
 def test_evals_stub_the_tools_and_report_every_failed_check():

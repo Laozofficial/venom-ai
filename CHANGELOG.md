@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.0.4] - 2026-12-12
+
+- `images=` takes an uploaded file from a Venom request as it is, and one picture or a list of them.
+- `agent.streamReject()`, `router.streamConfirm()` and `router.streamReject()`.
+- `streamText()` sends an agent's stream as plain text.
+- The Claude and OpenAI drivers are tested against the real SDKs with the network replaced by the test: streamed text, streamed tool calls, images. No test calls a real model.
+
 ## [0.0.3] - 2026-12-12
 
 - **Tools that change something are confirmed by the user.** Mark a tool `@tool(writes=True)` and the agent stops and asks before it runs. `response.needsConfirmation` and `response.pending` say what is waiting; `agent.confirm()` runs exactly what was shown and `agent.reject()` runs nothing. The action waits in the stored conversation, so the yes can come in a later request. `approve()` may now return `'confirm'`, `True`, `'escalate'` or a refusal.

@@ -59,6 +59,27 @@ def streamResponse(events: Iterable[StreamEvent]) -> Any:
     })
 
 
+def streamText(events: Iterable[StreamEvent]) -> Any:
+    """An agent's stream as plain text, written as it arrives. For a client that only wants the
+    words: a command line tool, a script, or a page that appends whatever it reads.
+
+        return streamText(SupportAgent().stream(request.input('message')))
+    """
+    from starlette.responses import StreamingResponse
+
+    def words() -> Iterator[str]:
+        try:
+            for event in events:
+                if event.type == "text":
+                    yield event.text
+        except Exception:  # noqa: BLE001  (the response has started: the log has the detail)
+            log.exception("An agent's stream failed")
+            yield chr(10) + "[The assistant could not finish its answer.]"
+
+    return StreamingResponse(words(), media_type="text/plain; charset=utf-8", headers={
+        "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
+
+
 def serverSentEvents(events: Iterable[StreamEvent]) -> Iterator[str]:
     try:
         for event in events:
