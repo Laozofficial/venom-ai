@@ -46,7 +46,8 @@ from venom_ai.messages import (
 )
 from venom_ai.providers.base import Provider
 from venom_ai.schema import coerce, schemaFor, validate
-from venom_ai.tools import Tool, asText, asTool
+from venom_ai.tools import Tool, asText, asTools
+from venom_ai.tracing import traced
 
 # Put in front of a grounded agent's instructions. The rule: the model relays what tools
 # returned in this turn and never fills a gap from memory.
@@ -299,19 +300,21 @@ class Agent:
         return RunAgent.dispatch(f"{type(this).__module__}.{type(this).__qualname__}", text,
                                  conversationId=this._conversationId, **options)
 
+    @traced
     def run(this, text: str | None, history: list[Message] | None, *, streaming: bool, images: Any = None,
             decision: str | None = None, reason: str = "") -> Iterator[StreamEvent]:
         store = (this._store or Ai.memory()) if this._conversationId else None
         loaded = list(history) if history is not None else (store.load(this._conversationId) if store else [])
         messages, state = splitState(loaded)
-        tools = {tool.toolName(): tool for tool in (asTool(candidate) for candidate in this.toolsFor())}
+        tools = {tool.toolName(): tool for tool in asTools(this.toolsFor())}
         if this._consulted:
             # An agent that was asked a question by another agent does not ask a third
             tools = {name: tool for name, tool in tools.items() if not hasattr(tool, "takeUsage")}
         schema = schemaFor(this.schema) if this.schema is not None else None
         maxSteps = this.maxSteps or int(Ai.config("max_steps", 10) or 10)
         result = AgentResponse(conversationId=this._conversationId, agent=this.agentName())
-        providers = [this.provider, *this.fallback]
+        providerName, modelName = Ai.splitModel(this.model or "") if not this.provider else (this.provider, this.model or "")
+        providers = [providerName, *this.fallback]
         schemaRetriesLeft = this.schemaRetries
         groundingRetriesLeft = 1
         waiting = state.pop("pending", None)
@@ -361,7 +364,7 @@ class Agent:
                 messages.append(Message.user("Reply now using only the tool results above."))
             instructions = this.instructionsFor()
             request = ProviderRequest(
-                model=this.model or "", messages=this.outgoing(messages, turnStart),
+                model=modelName, messages=this.outgoing(messages, turnStart),
                 instructions=(GROUNDING + "\n" + instructions) if this.grounded else instructions,
                 tools=[] if atLimit else list(tools.values()), schema=schema, maxTokens=this.maxTokens,
                 temperature=this.temperature, effort=this.effort, options=dict(this.options))

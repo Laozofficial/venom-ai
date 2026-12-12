@@ -319,7 +319,7 @@ def test_the_http_client_falls_back_to_a_server_of_the_older_kind_and_reads_its_
 
 def test_header_values_that_are_not_plain_ascii_travel_as_base64():
     assert headerValue("us-west1") == "us-west1"
-    assert headerValue("Hello, 世界") == "=?base64?SGVsbG8sIOS4lueVjA==?="
+    assert headerValue("Hello, \u4e16\u754c") == "=?base64?SGVsbG8sIOS4lueVjA==?="
     assert headerValue(" padded ") == "=?base64?IHBhZGRlZCA=?="
     assert headerValue(True) == "true"
     assert plainHeaderValue(headerValue("line1\nline2")) == "line1\nline2"

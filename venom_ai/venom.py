@@ -28,7 +28,15 @@ class AiServiceProvider:
         Ai.resolveConfigUsing(lambda: this.appConfig(config))
 
     def boot(this) -> None:
-        pass
+        from venom.support.config import config
+
+        settings = config("ai") or {}
+        # 'tracing': {'exporters': ['log', 'file']} in config/ai.py turns tracing on
+        if settings.get("tracing"):
+            from venom_ai.tracing import Tracing
+
+            Tracing.stop()
+            Tracing.configure(settings["tracing"], storagePath=this.app.storagePath)
 
     def appConfig(this, config: Any) -> dict[str, Any] | None:
         """config/ai.py when the app has one (`venom ai:install` writes it), else the defaults
