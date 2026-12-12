@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "venom-ai"
-version = "0.0.1"
+version = "0.0.2"
 description = "AI agents for Venom: agents, tools, structured answers, streaming, memory and test fakes, on Claude or OpenAI."
 readme = "README.md"
 license = { file = "LICENSE" }

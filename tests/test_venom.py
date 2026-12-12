@@ -59,15 +59,59 @@ def test_ai_install_writes_the_config_and_the_migration_once(console):
 
 def test_make_agent_and_make_tool_write_importable_files(console):
     app, stdout, _stderr, folder = console
-    assert app.run(["make:agent", "Support"]) == 0 and app.run(["make:tool", "orderStatus"]) == 0
+    assert app.run(["make:agent", "Support", "--provider=claude"]) == 0 and app.run(["make:tool", "orderStatus"]) == 0
     agent = (folder / "app/Ai/Agents/SupportAgent.py").read_text()
     assert "class SupportAgent(Agent):" in agent
     toolFile = (folder / "app/Ai/Tools/OrderStatus.py").read_text()
-    assert "def orderStatus(query: str) -> str:" in toolFile
+    assert "def orderStatus(query):" in toolFile
     for source in (agent, toolFile):
         exec(compile(source, "generated", "exec"), {})
     assert (folder / "app/Ai/__init__.py").exists() and (folder / "app/Ai/Agents/__init__.py").exists()
-    assert app.run(["make:agent", "Support"]) == 1
+    assert app.run(["make:agent", "Support", "--provider=claude"]) == 1
+
+
+@pytest.mark.parametrize("flag, provider, key, setting", [
+    ("claude", "anthropic", "ANTHROPIC_API_KEY", "# effort = 'medium'"),
+    ("openai", "openai", "OPENAI_API_KEY", "# temperature = 0.7"),
+])
+def test_make_agent_writes_a_file_for_the_chosen_provider(console, flag, provider, key, setting):
+    app, stdout, _stderr, folder = console
+    assert app.run(["make:agent", "Support", f"--provider={flag}"]) == 0
+    source = (folder / "app/Ai/Agents/SupportAgent.py").read_text()
+    assert f"provider = '{provider}'" in source and key in source and setting in source
+    # Nothing a newcomer to Python has to look up: no return arrows, no type hints
+    assert "->" not in source
+    assert key in stdout.getvalue()
+
+    # The generated agent works as written: its sample tools run and approval is asked
+    scope = {}
+    exec(compile(source, "SupportAgent.py", "exec"), scope)
+    agentClass = scope["SupportAgent"]
+    assert agentClass.provider == provider
+    fake = Ai.fake([
+        [ToolCall("1", "lookUpOrder", {"orderNumber": "1042"}), ToolCall("2", "refundOrder", {"orderNumber": "1042", "reason": "late"})],
+        "Sorry, I could not find that order.",
+    ])
+    response = agentClass().prompt("Refund order 1042")
+    assert response.text == "Sorry, I could not find that order."
+    fake.assertToolResult("lookUpOrder", containing="There is no order numbered 1042.")
+    fake.assertToolResult("refundOrder", containing="approved by a member of staff")
+    sent = fake.requests[0].tools[0]
+    assert sent.toolParameters()["properties"]["orderNumber"] == {"type": "string", "description": "The order number the customer gave."}
+
+
+def test_make_agent_asks_which_provider_when_it_is_not_given(console, monkeypatch):
+    app, stdout, _stderr, folder = console
+    import io as _io
+    monkeypatch.setattr("sys.stdin", _io.StringIO("1" + chr(10)))
+    assert app.run(["make:agent", "Sales"]) == 0
+    assert "Which AI should this agent run on?" in stdout.getvalue()
+    assert "provider = 'openai'" in (folder / "app/Ai/Agents/SalesAgent.py").read_text()
+    # With nobody to answer, Claude is used
+    monkeypatch.setattr("sys.stdin", _io.StringIO(""))
+    assert app.run(["make:agent", "Billing"]) == 0
+    assert "provider = 'anthropic'" in (folder / "app/Ai/Agents/BillingAgent.py").read_text()
+    assert app.run(["make:agent", "Other", "--provider=banana"]) == 1
 
 
 def test_the_stream_is_sent_as_server_sent_events():

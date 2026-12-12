@@ -7,10 +7,10 @@ from venom_ai import Agent, tool
 
 
 @tool
-def orderStatus(orderNumber: str) -> dict:
+def orderStatus(orderNumber):
     """Look up where an order is.
 
-    orderNumber: The number printed on the receipt.
+    orderNumber (text): The number printed on the receipt.
     """
     return Order.where('number', orderNumber).firstOrFail().only('status', 'eta')
 
@@ -47,7 +47,7 @@ Put `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env`. You bring your own key; t
 
 | | |
 |---|---|
-| **Tools** | A function with type hints and a docstring. Arguments are checked before it runs. A tool that fails is reported to the model, not raised. |
+| **Tools** | A function with a docstring that describes its inputs in plain words. Arguments are checked before it runs. A tool that fails is reported to the model, not raised. |
 | **Approval** | `needsApproval = True` on a tool, `approve()` on the agent: refunds and emails do not happen on the model's word alone. |
 | **Structured answers** | `schema = Review` (a dataclass) and read `response.data`. An answer that does not fit is sent back for correction. |
 | **Streaming** | `agent.stream(text)` yields text as it is written. `streamResponse(...)` sends it to the browser. |

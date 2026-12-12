@@ -131,3 +131,42 @@ def test_the_database_store_keeps_conversations_in_a_table():
         for connection in list(venomorm.DB._connections.values()):
             connection.disconnect()
         venomorm.DB._connections.clear()
+
+
+def test_a_tool_without_type_hints_takes_its_types_from_the_docstring_and_defaults():
+    from venom_ai.schema import schemaForFunction, schemaOfWords
+
+    def weather(city, days=3, metric=True, tags=None, size=None, anything=None):
+        """Look the weather up.
+
+        city (text): The city to look up.
+        tags (list of text): Labels to attach.
+        size (one of small, medium or large): How much detail.
+        days: How many days ahead.
+        """
+
+    fields = schemaForFunction(weather)
+    assert fields["required"] == ["city"]
+    assert fields["properties"] == {
+        "city": {"type": "string", "description": "The city to look up."},
+        "days": {"type": "integer", "description": "How many days ahead."},
+        "metric": {"type": "boolean"},
+        "tags": {"type": "array", "items": {"type": "string"}, "description": "Labels to attach."},
+        "size": {"enum": ["small", "medium", "large"], "description": "How much detail."},
+        "anything": {},
+    }
+    assert schemaOfWords("whole number") == {"type": "integer"} and schemaOfWords("yes/no") == {"type": "boolean"}
+    assert schemaOfWords("list of whole numbers") == {"type": "array", "items": {"type": "integer"}}
+    assert schemaOfWords("something else") == {}
+
+
+def test_a_type_hint_wins_over_the_words_in_the_docstring():
+    from venom_ai.schema import schemaForFunction
+
+    def count(total: int):
+        """Count.
+
+        total (text): The total.
+        """
+
+    assert schemaForFunction(count)["properties"]["total"]["type"] == "integer"
