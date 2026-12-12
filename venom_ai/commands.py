@@ -442,3 +442,36 @@ class AiEvalCommand(Command):
                     this.comment(f"          {failure}")
         this.info(f"{total - failed} of {total} cases passed") if not failed else this.error(f"{failed} of {total} cases failed")
         return 1 if failed else 0
+
+
+class AiMcpCommand(Command):
+    signature = ("ai:mcp {server=app.Ai.mcp : The module that makes the server, or module:name} "
+                 "{--list : Show the tools the server offers instead of serving}")
+    description = "Serve your tools and agents over MCP on standard input and output"
+
+    def handle(this) -> int:
+        import importlib
+        import sys
+
+        from venom_ai.mcp.server import McpServer
+
+        target = str(this.argument("server") or "app.Ai.mcp")
+        moduleName, _, attribute = target.partition(":")
+        if str(Path.cwd()) not in sys.path:
+            sys.path.insert(0, str(Path.cwd()))
+        try:
+            module = importlib.import_module(moduleName)
+        except ModuleNotFoundError:
+            this.error(f"No module named {moduleName}. Make app/Ai/mcp.py with server = McpServer('my-app', tools=[...]).")
+            return 1
+        server = getattr(module, attribute or "server", None)
+        if not isinstance(server, McpServer):
+            this.error(f"{moduleName} has no McpServer named '{attribute or 'server'}'. Add: server = McpServer('my-app', tools=[...])")
+            return 1
+        if this.option("list"):
+            for name, offered in server.tools().items():
+                this.line(f"{name}  {offered.toolDescription()}")
+            return 0
+        # Standard output now carries MCP messages and nothing else
+        server.serveStdio()
+        return 0

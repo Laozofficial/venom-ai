@@ -344,3 +344,36 @@ def test_no_server_process_is_left_behind_by_the_suite():
     from venom_ai.mcp.client import _openClients
 
     assert not [client for client in _openClients if getattr(client.transport, "running", False)]
+
+
+SHOP_SERVER = '''from venom_ai import McpServer, tool
+
+
+@tool
+def stock(item: str) -> int:
+    """How many are in stock."""
+    return 3
+
+
+server = McpServer('shop', tools=[stock])
+'''
+
+
+def test_the_ai_mcp_command_finds_the_apps_server(tmp_path, monkeypatch):
+    pytest.importorskip("venom_console")
+    from venom_console import Application as ConsoleApplication
+    from venom_console.output import Output
+
+    from venom_ai.commands import AiMcpCommand
+
+    (tmp_path / "shop_mcp.py").write_text(SHOP_SERVER)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    stdout, stderr = io.StringIO(), io.StringIO()
+    app = ConsoleApplication("Test", "0", Output(stdout, stderr, color=False))
+    app._discovered = True
+    app.add(AiMcpCommand)
+    assert app.run(["ai:mcp", "shop_mcp", "--list"]) == 0
+    assert "stock  How many are in stock." in stdout.getvalue()
+    assert app.run(["ai:mcp", "shop_mcp:missing"]) == 1
+    assert app.run(["ai:mcp", "no_such_module_here"]) == 1

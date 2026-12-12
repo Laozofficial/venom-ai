@@ -50,6 +50,7 @@ venom_ai = "venom_ai.venom:AiServiceProvider"
 "make:router" = "venom_ai.commands:MakeRouterCommand"
 "make:eval" = "venom_ai.commands:MakeEvalCommand"
 "ai:eval" = "venom_ai.commands:AiEvalCommand"
+"ai:mcp" = "venom_ai.commands:AiMcpCommand"
 
 [tool.hatch.build.targets.wheel]
 packages = ["venom_ai"]
