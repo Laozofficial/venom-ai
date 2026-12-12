@@ -1,0 +1,201 @@
+"""Ai: the front door. It knows the configured providers, the conversation store and the fake.
+
+    Ai.text('Write a haiku about rain')
+    Ai.agent('You answer questions about orders.', tools=[orderStatus]).prompt('Where is order 1042?')
+    Ai.provider('openai')
+
+In a Venom app the settings come from config/ai.py. Anywhere else, call Ai.configure({...})
+or set ANTHROPIC_API_KEY / OPENAI_API_KEY in the environment.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from collections.abc import Callable
+from typing import Any
+
+from venom_ai.exceptions import ConfigurationError, StrayRequest
+from venom_ai.memory import ConversationStore, DatabaseStore, FileStore, MemoryStore
+from venom_ai.providers.base import Provider
+from venom_ai.providers.fake import FakeProvider
+
+
+def defaultConfig() -> dict[str, Any]:
+    """What is used when nothing was configured: keys and models from the environment."""
+    return {
+        "default": os.environ.get("AI_PROVIDER", "anthropic"),
+        "providers": {
+            "anthropic": {"driver": "anthropic", "key": os.environ.get("ANTHROPIC_API_KEY"),
+                          "model": os.environ.get("ANTHROPIC_MODEL")},
+            "openai": {"driver": "openai", "key": os.environ.get("OPENAI_API_KEY"),
+                       "model": os.environ.get("OPENAI_MODEL"), "base_url": os.environ.get("OPENAI_BASE_URL")},
+        },
+        "memory": {"store": "memory"},
+        "max_steps": 10,
+        "retries": 2,
+    }
+
+
+class AiManager:
+    def __init__(this) -> None:
+        this._config: dict[str, Any] | None = None
+        this._configResolver: Callable[[], dict[str, Any] | None] | None = None
+        this._providers: dict[str, Provider] = {}
+        this._drivers: dict[str, Callable[[dict[str, Any]], Provider]] = {}
+        this._fake: FakeProvider | None = None
+        this._memory: ConversationStore | None = None
+        this._listeners: list[Callable[[str, dict[str, Any]], Any]] = []
+        this._preventStray = False
+        # Waiting between retries goes through here, so tests do not really wait
+        this.sleep: Callable[[float], Any] = time.sleep
+
+    # Configuration ------------------------------------------------------------------------------
+
+    def configure(this, config: dict[str, Any]) -> AiManager:
+        """Set the configuration by hand. Providers made from the old one are forgotten."""
+        this._config = config
+        this._providers.clear()
+        this._memory = None
+        return this
+
+    def resolveConfigUsing(this, resolver: Callable[[], dict[str, Any] | None] | None) -> AiManager:
+        """Where the configuration is read from when none was set by hand: Venom's config('ai')."""
+        this._configResolver = resolver
+        this._providers.clear()
+        this._memory = None
+        return this
+
+    def config(this, key: str | None = None, default: Any = None) -> Any:
+        config = this._config
+        if config is None and this._configResolver is not None:
+            config = this._configResolver()
+        if config is None:
+            config = defaultConfig()
+        if key is None:
+            return config
+        value: Any = config
+        for part in key.split("."):
+            if not isinstance(value, dict) or part not in value:
+                return default
+            value = value[part]
+        return value
+
+    # Providers ----------------------------------------------------------------------------------
+
+    def extend(this, driver: str, factory: Callable[[dict[str, Any]], Provider]) -> AiManager:
+        """Add a driver of your own: Ai.extend('mistral', lambda config: MistralProvider(config))."""
+        this._drivers[driver] = factory
+        this._providers.clear()
+        return this
+
+    def provider(this, name: str | None = None) -> Provider:
+        if this._fake is not None:
+            return this._fake
+        name = name or this.config("default", "anthropic")
+        if name not in this._providers:
+            if this._preventStray:
+                raise StrayRequest(f"A request to the '{name}' provider was about to be made. Call Ai.fake() in this test.")
+            this._providers[name] = this.makeProvider(name)
+        return this._providers[name]
+
+    def makeProvider(this, name: str) -> Provider:
+        settings = this.config(f"providers.{name}")
+        if settings is None:
+            known = ", ".join(sorted(this.config("providers", {}))) or "none"
+            raise ConfigurationError(f"No AI provider named '{name}' is configured. Configured providers: {known}.")
+        driver = settings.get("driver", name)
+        if driver in this._drivers:
+            return this._drivers[driver](settings)
+        if driver == "anthropic":
+            from venom_ai.providers.anthropic import AnthropicProvider
+
+            return AnthropicProvider(settings)
+        if driver == "openai":
+            from venom_ai.providers.openai import OpenAiProvider
+
+            return OpenAiProvider(settings)
+        raise ConfigurationError(f"There is no AI driver named '{driver}'. Use 'anthropic' or 'openai', or add one with Ai.extend().")
+
+    # Testing ------------------------------------------------------------------------------------
+
+    def fake(this, answers: Any = None) -> FakeProvider:
+        """Answer every request from a script instead of a real model. Returns the fake, which
+        records what was sent and has assertions: assertPrompted(), assertSentCount()..."""
+        this._fake = FakeProvider(answers)
+        return this._fake
+
+    def preventStrayRequests(this, prevent: bool = True) -> AiManager:
+        """Raise when code is about to reach a real provider. Put it in a test's setUp."""
+        this._preventStray = prevent
+        if prevent:
+            this._providers.clear()
+        return this
+
+    def restore(this) -> AiManager:
+        """Undo fake() and preventStrayRequests(), and forget conversations kept in memory."""
+        this._fake = None
+        this._preventStray = False
+        this._providers.clear()
+        this._memory = None
+        return this
+
+    # Memory -------------------------------------------------------------------------------------
+
+    def memory(this) -> ConversationStore:
+        if this._memory is None:
+            settings = this.config("memory", {}) or {}
+            store = settings.get("store", "memory")
+            if store == "file":
+                this._memory = FileStore(settings.get("path") or "storage/framework/ai")
+            elif store == "database":
+                this._memory = DatabaseStore(settings.get("table", "ai_conversations"), settings.get("connection"))
+            elif store == "memory":
+                this._memory = MemoryStore()
+            else:
+                raise ConfigurationError(f"There is no conversation store named '{store}'. Use 'memory', 'file' or 'database'.")
+        return this._memory
+
+    def useMemory(this, store: ConversationStore | None) -> AiManager:
+        this._memory = store
+        return this
+
+    # Events -------------------------------------------------------------------------------------
+
+    def listen(this, listener: Callable[[str, dict[str, Any]], Any]) -> AiManager:
+        """Be told what agents do: listener(name, details). Names: 'prompting', 'responded',
+        'tool_calling', 'tool_called', 'retrying', 'failed_over'. For logs and cost tracking."""
+        this._listeners.append(listener)
+        return this
+
+    def forgetListeners(this) -> AiManager:
+        this._listeners.clear()
+        return this
+
+    def emit(this, name: str, details: dict[str, Any]) -> None:
+        for listener in list(this._listeners):
+            listener(name, details)
+
+    # Shortcuts ----------------------------------------------------------------------------------
+
+    def agent(this, instructions: str = "", tools: Any = (), **settings: Any) -> Any:
+        """An agent without writing a class: Ai.agent('You are terse.', tools=[lookUp], model='...')."""
+        from venom_ai.agent import Agent
+
+        agent = Agent()
+        agent.instructions = instructions
+        agent.tools = list(tools)
+        for name, value in settings.items():
+            setattr(agent, name, value)
+        return agent
+
+    def text(this, prompt: str, **settings: Any) -> str:
+        """One question, one answer, as text."""
+        return this.agent(**settings).prompt(prompt).text
+
+    def structured(this, prompt: str, schema: Any, **settings: Any) -> Any:
+        """One question, answered in the shape of schema: a dataclass, a TypedDict or a JSON Schema."""
+        return this.agent(schema=schema, **settings).prompt(prompt).data
+
+
+Ai = AiManager()

@@ -1,0 +1,90 @@
+# Publishes to PyPI, then makes the GitHub release, when a version tag is pushed from a
+# release branch (0.x, 1.x): git tag v0.0.2 && git push origin v0.0.2
+# Uses PyPI trusted publishing: no token is stored. One-time setup on pypi.org:
+# Your projects -> Publishing -> add this repository, workflow publish.yml, environment pypi.
+name: Publish
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: The tag matches the version in pyproject.toml
+        run: |
+          version=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
+      - name: The changelog and the documentation have this release
+        run: |
+          read name version < <(python -c "import tomllib; p = tomllib.load(open('pyproject.toml', 'rb'))['project']; print(p['name'], p['version'])")
+          grep -q "^## \[$version\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## [$version]' heading. Move the [Unreleased] entries under it."; exit 1; }
+          if [ "$name" = "venom-framework" ]; then page=releases.md; anchor="venom-${version//./-}"; title="Venom $version"; else page=package-releases.md; anchor="$name-${version//./-}"; title="$name $version"; fi
+          curl -fsSL "https://raw.githubusercontent.com/Laozofficial/venom-docs/0.x/$page" -o notes.md
+          grep -q "<a name=\"$anchor\"></a>" notes.md || { echo "::error::Release notes for $title are not in the documentation yet. Add a \"$title\" section to $page in venom-docs and merge it to 0.x, then re-run this workflow."; exit 1; }
+      - run: pip install build
+      - run: python -m build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: Upload to PyPI
+        id: upload
+        uses: pypa/gh-action-pypi-publish@release/v1
+        continue-on-error: true
+      # Sigstore's transparency log signs every upload and fails now and then with a 5xx
+      # (pypa/gh-action-pypi-publish#364). Nothing reaches PyPI when it does, so wait and try
+      # again: three tries, two and then five minutes apart. A failed try can leave the
+      # attestation of a file it did sign in dist/, and the action refuses to start while one is
+      # there, so each wait removes them. skip-existing keeps a try from failing on a file an
+      # earlier try already uploaded.
+      - name: Wait before the second try
+        if: steps.upload.outcome == 'failure'
+        run: sudo rm -f dist/*.attestation && sleep 120
+      - name: Upload to PyPI, second try
+        id: retry
+        if: steps.upload.outcome == 'failure'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        continue-on-error: true
+        with:
+          skip-existing: true
+      - name: Wait before the last try
+        if: steps.upload.outcome == 'failure' && steps.retry.outcome == 'failure'
+        run: sudo rm -f dist/*.attestation && sleep 300
+      - name: Upload to PyPI, last try
+        if: steps.upload.outcome == 'failure' && steps.retry.outcome == 'failure'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
+
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
