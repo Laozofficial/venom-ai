@@ -35,6 +35,27 @@ config = {
         'table': 'ai_conversations',
     },
 
+    # Embeddings turn text into vectors, for searching documents and recalling old messages.
+    # They have their own provider, because not every chat provider offers them.
+    'embeddings': {
+        'default': env('AI_EMBEDDING_PROVIDER', 'openai'),
+
+        'providers': {
+            'openai': {
+                'driver': 'openai',
+                'key': env('OPENAI_API_KEY'),
+                'model': env('OPENAI_EMBEDDING_MODEL', 'text-embedding-3-small'),
+                'base_url': env('OPENAI_BASE_URL'),
+            },
+        },
+    },
+
+    # Where vectors are kept: 'sqlite' (one file in storage/), 'pgvector' (PostgreSQL) or 'memory'.
+    'vectors': {
+        'store': env('AI_VECTOR_STORE', 'sqlite'),
+        'connection': env('AI_VECTOR_CONNECTION'),
+    },
+
     # How many times one run may call the model before the agent gives up.
     'max_steps': 10,
 

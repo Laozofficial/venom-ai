@@ -57,6 +57,8 @@ Put `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env`. You bring your own key; t
 | **Structured answers** | `schema = Review` (a dataclass) and read `response.data`. An answer that does not fit is sent back for correction. |
 | **Streaming** | `agent.stream(text)` yields text as it is written. `streamResponse(...)` sends it to the browser. |
 | **Conversations** | `agent.conversation(id)` remembers earlier messages, in files or a database table. |
+| **Memory** | `workingMemory` is a note the agent keeps about each user; `semanticRecall` brings back older messages about the same thing; `maxHistoryTokens` keeps the history inside a budget. |
+| **Documents and search** | `Document.fromMarkdown(text).chunk()`, `Ai.embed(text)`, vector stores in memory, SQLite or pgvector, and `Retriever(...).asTool()` so an agent answers from your own documents. |
 | **Providers** | Claude and OpenAI, chosen in config. Switch with one line; mix per agent. |
 | **Staying up** | Rate limits and dropped connections are retried; `fallback = ['openai']` moves to another provider. |
 | **The queue** | `agent.queue(text)` runs the agent in the background. |

@@ -35,6 +35,21 @@ from venom_ai.providers.fake import FakeProvider
 from venom_ai.router import Router
 from venom_ai.tools import AgentTool, Tool, tool
 
+# Memory and retrieval ---------------------------------------------------------------------------
+from venom_ai.agent_memory import SemanticRecall, TokenLimit, ToolCallFilter, WorkingMemory
+from venom_ai.documents import Chunk, Document, estimateTokens
+from venom_ai.embeddings import Embedder, FakeEmbedder, OpenAiEmbedder, cosineSimilarity
+from venom_ai.retrieval import (
+    AgentReranker,
+    GraphRetriever,
+    LexicalReranker,
+    Reranker,
+    Retriever,
+    VectorQueryTool,
+    vectorQueryTool,
+)
+from venom_ai.vectors import MemoryVectorStore, PgVectorStore, SqliteVectorStore, VectorMatch, VectorStore, matchesFilter
+
 __version__ = "0.0.4"
 
 __all__ = [
@@ -43,4 +58,12 @@ __all__ = [
     "MemoryStore", "Message", "ModelRefused", "PendingAction", "Provider", "ProviderError", "ProviderRequest",
     "ProviderResponse", "RateLimited", "Report", "Router", "runCase", "runCases", "StrayRequest", "StreamEvent",
     "StructuredOutputError", "Tool", "tool", "ToolCall", "ToolError", "ToolResult", "Usage", "__version__",
+]
+
+# Memory and retrieval
+__all__ += [
+    "AgentReranker", "Chunk", "cosineSimilarity", "Document", "Embedder", "estimateTokens", "FakeEmbedder",
+    "GraphRetriever", "LexicalReranker", "matchesFilter", "MemoryVectorStore", "OpenAiEmbedder", "PgVectorStore",
+    "Reranker", "Retriever", "SemanticRecall", "SqliteVectorStore", "TokenLimit", "ToolCallFilter", "VectorMatch",
+    "VectorQueryTool", "vectorQueryTool", "VectorStore", "WorkingMemory",
 ]

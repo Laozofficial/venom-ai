@@ -32,13 +32,17 @@ class AiServiceProvider:
 
     def appConfig(this, config: Any) -> dict[str, Any] | None:
         """config/ai.py when the app has one (`venom ai:install` writes it), else the defaults
-        read from the environment. A file store with no path keeps its files in storage/."""
+        read from the environment. A file store, or a SQLite vector store, with no path keeps
+        its files in storage/."""
         settings = config("ai")
         if not settings:
             return None
         memory = settings.get("memory") or {}
         if memory.get("store") == "file" and not memory.get("path"):
             settings = {**settings, "memory": {**memory, "path": str(this.app.storagePath("framework", "ai"))}}
+        vectors = settings.get("vectors") or {}
+        if vectors.get("store") == "sqlite" and not vectors.get("path"):
+            settings = {**settings, "vectors": {**vectors, "path": str(this.app.storagePath("framework", "ai", "vectors.sqlite"))}}
         return settings
 
 
