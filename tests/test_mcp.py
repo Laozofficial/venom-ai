@@ -201,10 +201,13 @@ def test_mcp_fake_stands_in_for_a_configured_server_and_stray_servers_are_refuse
     Ai.preventStrayRequests()
     with pytest.raises(StrayRequest):
         stdioClient().connect()
-    Mcp.fake("docs", [lookUpOrder])
+    Ai.configure({"mcp": {"servers": {"docs": {"command": "never-started"}}}})
 
     class DocsAgent(Agent):
+        # Written before the fake, as an agent class in the app is
         tools = [Mcp.client("docs")]
+
+    Mcp.fake("docs", [lookUpOrder])
 
     fake = Ai.fake([ToolCall("1", "docs_lookUpOrder", {"orderNumber": "5"}), "Shipped."])
     assert DocsAgent().prompt("Order 5?").text == "Shipped."

@@ -397,7 +397,12 @@ class McpClient:
         return made
 
     def toTools(this) -> list[Tool]:
-        """What an agent calls when a client is listed among its tools."""
+        """What an agent calls when a client is listed among its tools. In a test where
+        Mcp.fake() stands in for this server, the fake's tools are given instead, even to an
+        agent class written before the fake was made."""
+        standIn = Mcp._fakes.get(this.name) if this.name else None
+        if standIn is not None and standIn is not this:
+            return standIn.tools()
         return this.tools()
 
 
@@ -489,6 +494,7 @@ class McpManager:
 
     def __init__(this) -> None:
         this._clients: dict[str, McpClient] = {}
+        this._fakes: dict[str, McpClient] = {}
         this._lock = threading.Lock()
 
     def client(this, name: str) -> McpClient:
@@ -519,12 +525,14 @@ class McpManager:
         client = McpClient.to(McpServer(name, tools=list(tools), exposeWrites=True), name=name, **{"prefix": f"{name}_", **options})
         with this._lock:
             this._clients[name] = client
+            this._fakes[name] = client
         return client
 
     def close(this) -> None:
-        """Leave every server. Called when the process ends; call it yourself to stop them sooner."""
+        """Leave every server and forget the fakes. Called when the process ends; call it
+        yourself to stop them sooner, or after a test that used Mcp.fake()."""
         with this._lock:
-            clients, this._clients = list(this._clients.values()), {}
+            clients, this._clients, this._fakes = list(this._clients.values()), {}, {}
         for client in clients:
             client.close()
 
