@@ -139,6 +139,10 @@ class Network:
     answerAtStepLimit: bool = True
     # The most hand-offs one task may make. None means no limit beyond maxSteps.
     maxDelegations: int | None = None
+    # Guardrails on the task as it comes in and on the supervisor's final answer, as on an Agent.
+    inputGuardrails: list[Any] = []
+    outputGuardrails: list[Any] = []
+    blockedAnswer: str | None = None
 
     def __init__(this) -> None:
         this._conversationId: str | None = None
@@ -192,6 +196,8 @@ class Network:
         agent.tools = [member for _kind, member in members]
         agent.provider, agent.model = this.provider, this.model
         agent.maxSteps, agent.answerAtStepLimit, agent.maxToolCalls = this.maxSteps, this.answerAtStepLimit, this.maxDelegations
+        agent.inputGuardrails, agent.outputGuardrails = list(this.inputGuardrails), list(this.outputGuardrails)
+        agent.blockedAnswer = this.blockedAnswer
         agent.using(**this.context)
         if this._conversationId:
             agent.conversation(this._conversationId, this._store)
