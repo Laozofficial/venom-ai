@@ -24,6 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
+from venom_ai.agent_memory import RESERVED_PREFIX, TokenLimit, applyProcessors, ownerKey
 from venom_ai.exceptions import MaxStepsExceeded, ModelRefused, ProviderError, RateLimited, StructuredOutputError
 from venom_ai.guardrails import Finding, GuardrailBlocked, applyGuardrails
 from venom_ai.manager import Ai
@@ -157,6 +158,17 @@ class Agent:
     effort: str | None = None
     # How many past messages are sent with a new one. None sends the whole conversation.
     maxHistory: int | None = None
+    # About how many tokens of the conversation are sent at most. The oldest turns are left out
+    # first; the message being answered always goes. None sets no budget.
+    maxHistoryTokens: int | None = None
+    # Run over the earlier turns before they are sent: TokenLimit, ToolCallFilter, or your own
+    # process(history, turn). They change what the model sees, never what is stored.
+    historyProcessors: list[Any] = []
+    # A WorkingMemory: a note about the user (or the conversation) that the agent reads in every
+    # answer and updates through a tool.
+    workingMemory: Any = None
+    # A SemanticRecall: older messages about what the user just said are shown to the model again.
+    semanticRecall: Any = None
     # Extra arguments passed to the provider's own call, for features only one provider has.
     options: dict[str, Any] = {}
     # How many times the model is asked to correct a structured answer that does not fit.
@@ -189,6 +201,7 @@ class Agent:
         this._stubs: dict[str, Any] = {}
         this._routed: str | None = None
         this._guards: dict[str, list[Any]] = {"input": [], "output": []}
+        this._owner: Any = None
 
     def using(this, **context: Any) -> Agent:
         """Give the agent what this request is about: the signed-in user, an order, a tenant.
@@ -213,6 +226,16 @@ class Agent:
             return this.name
         className = type(this).__name__
         return (className[:-5] if className.endswith("Agent") and len(className) > 5 else className).lower()
+
+    def forUser(this, user: Any) -> Agent:
+        """Say whose memory this is: a user, or a user's id. Working memory and semantic recall
+        kept per user are filed under it. Without it, context['user'] is used when there is one."""
+        this._owner = user
+        return this
+
+    def memoryOwner(this) -> str | None:
+        """The id that per-user memory is kept under, or None when the agent knows no user."""
+        return ownerKey(this.__dict__.get("_owner")) or ownerKey(this.__dict__.get("context", {}).get("user"))
 
     # What a subclass may override ---------------------------------------------------------------
 
@@ -268,15 +291,72 @@ class Agent:
     def conversation(this, conversationId: str | None = None, store: ConversationStore | None = None) -> Agent:
         """Remember this conversation: earlier messages are loaded before the model is called
         and the new ones saved after. With no id, a new one is made; read it from response.conversationId."""
+        if conversationId and str(conversationId).startswith(RESERVED_PREFIX):
+            raise ValueError(f"A conversation id may not start with '{RESERVED_PREFIX}': working memory is kept under such ids.")
         this._conversationId = conversationId or uuid.uuid4().hex
         this._store = store
         return this
 
     def forget(this) -> Agent:
-        """Delete the stored messages of the current conversation."""
+        """Delete the stored messages of the current conversation, and what was kept for
+        recalling them. Working memory kept for this one conversation goes too."""
         if this._conversationId:
             (this._store or Ai.memory()).forget(this._conversationId)
+            if this.semanticRecall is not None:
+                this.semanticRecall.forget(this._conversationId)
+            if this.workingMemory is not None and this.workingMemory.scope == "conversation":
+                this.workingMemory.forget(this)
         return this
+
+    # Memory -------------------------------------------------------------------------------------
+
+    def readWorkingMemory(this) -> Any:
+        """What the agent has kept in its working memory: text for a template, a dict for a schema."""
+        if this.workingMemory is None:
+            raise ValueError(f"{type(this).__name__} has no working memory. Set workingMemory = WorkingMemory(...) on it.")
+        return this.workingMemory.read(this)
+
+    def writeWorkingMemory(this, value: Any) -> Agent:
+        """Set the working memory from code: at sign-up, say, with what you already know of the user."""
+        if this.workingMemory is None:
+            raise ValueError(f"{type(this).__name__} has no working memory. Set workingMemory = WorkingMemory(...) on it.")
+        this.workingMemory.write(this, value)
+        return this
+
+    def forgetWorkingMemory(this) -> Agent:
+        if this.workingMemory is not None:
+            this.workingMemory.forget(this)
+        return this
+
+    def memoryTools(this) -> list[Tool]:
+        """The tools memory adds to the agent's own: the one that updates working memory, when
+        there is somewhere to keep it."""
+        memory = this.workingMemory
+        return [memory.tool(this)] if memory is not None and memory.key(this) is not None else []
+
+    def withMemory(this, instructions: str) -> str:
+        """The instructions, with the working memory under them."""
+        memory = this.workingMemory
+        if memory is None or memory.key(this) is None:
+            return instructions
+        return (instructions + "\n\n" if instructions else "") + memory.instructions(this)
+
+    def recalled(this, messages: list[Message], turnStart: int) -> str:
+        """Older messages about what the user just said, as a block for the instructions.
+        Empty without semanticRecall, or when nothing older is relevant."""
+        if this.semanticRecall is None or not messages:
+            return ""
+        sent = {id(message) for message in this.outgoing(messages, turnStart)}
+        visibleFrom = next((position for position, message in enumerate(messages)
+                            if message.role == USER and id(message) in sent), turnStart)
+        return this.semanticRecall.recall(this, messages[turnStart].text, messages, visibleFrom)
+
+    def processors(this) -> list[Any]:
+        """What runs over the earlier turns before they are sent."""
+        processors = list(this.historyProcessors)
+        if this.maxHistoryTokens:
+            processors.append(TokenLimit(this.maxHistoryTokens))
+        return processors
 
     def pendingActions(this) -> list[PendingAction]:
         """The actions of the current conversation that wait for a yes, if any."""
@@ -329,6 +409,8 @@ class Agent:
         if this._consulted:
             # An agent that was asked a question by another agent does not ask a third
             tools = {name: tool for name, tool in tools.items() if not hasattr(tool, "takeUsage")}
+        for memoryTool in this.memoryTools():
+            tools.setdefault(memoryTool.toolName(), memoryTool)
         schema = schemaFor(this.schema) if this.schema is not None else None
         maxSteps = this.maxSteps or int(Ai.config("max_steps", 10) or 10)
         result = AgentResponse(conversationId=this._conversationId, agent=this.agentName())
@@ -390,6 +472,7 @@ class Agent:
                 yield StreamEvent("done", response=result)
                 return
         turnStart = max((index for index, message in enumerate(messages) if message.role == USER), default=0)
+        recalled = this.recalled(messages, turnStart)
 
         while True:
             atLimit = result.steps >= maxSteps
@@ -400,10 +483,12 @@ class Agent:
                     "Raise maxSteps, or give it fewer or broader tools.", result)
             if atLimit:
                 messages.append(Message.user("Reply now using only the tool results above."))
-            instructions = this.instructionsFor()
+            instructions = this.withMemory(this.instructionsFor())
+            # Recalled messages are shown to the model but are not a source a grounded answer may quote
+            briefing = (instructions + "\n\n" if instructions and recalled else instructions) + recalled
             request = ProviderRequest(
                 model=this.model or "", messages=this.outgoing(messages, turnStart),
-                instructions=(GROUNDING + "\n" + instructions) if this.grounded else instructions,
+                instructions=(GROUNDING + "\n" + briefing) if this.grounded else briefing,
                 tools=[] if atLimit else list(tools.values()), schema=schema, maxTokens=this.maxTokens,
                 temperature=this.temperature, effort=this.effort, options=dict(this.options))
             Ai.emit("prompting", {"agent": this, "request": request, "step": result.steps + 1})
@@ -523,8 +608,8 @@ class Agent:
             Ai.emit("guardrail", {"agent": this, "finding": finding})
 
     def outgoing(this, messages: list[Message], turnStart: int) -> list[Message]:
-        """The messages as they are sent: trimmed to maxHistory and, for a grounded agent, with
-        the tool results of earlier turns marked as history."""
+        """The messages as they are sent: trimmed to maxHistory, passed through the history
+        processors and, for a grounded agent, with the tool results of earlier turns marked as history."""
         if this.grounded:
             marked = []
             for index, message in enumerate(messages):
@@ -533,7 +618,13 @@ class Agent:
                                                        else _EARLIER + old.content, old.isError) for old in message.toolResults])
                 marked.append(message)
             messages = marked
-        return list(trimHistory(messages, this.maxHistory))
+        trimmed = list(trimHistory(messages, this.maxHistory))
+        processors = this.processors()
+        if not processors:
+            return trimmed
+        # Only the earlier turns are theirs to change: the turn being answered always goes whole
+        turnAt = max(turnStart - (len(messages) - len(trimmed)), 0)
+        return applyProcessors(processors, trimmed[:turnAt], trimmed[turnAt:]) + trimmed[turnAt:]
 
     def groundingSources(this, messages: list[Message], turnStart: int, instructions: str) -> list[str]:
         """Where a number in the answer may come from: this turn's tool results, what the user
@@ -554,6 +645,8 @@ class Agent:
         state = dict(state or {})
         if this._routed:
             state["agent"] = this._routed
+        if this.semanticRecall is not None and store is not None:
+            this.semanticRecall.remember(this, messages, state)
         kept = [*messages, Message.state(state)] if state else list(messages)
         if store is not None and this._conversationId:
             store.save(this._conversationId, kept, type(this).__name__)

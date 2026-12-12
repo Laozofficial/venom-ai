@@ -20,13 +20,13 @@ from __future__ import annotations
 
 import copy
 import json
-import math
 import re
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from venom_ai.documents import estimateTokens
 from venom_ai.exceptions import AiError
 
 BLOCK = "block"
@@ -310,12 +310,6 @@ class DetectPromptInjection(Guardrail):
 
 
 # Length --------------------------------------------------------------------------------------
-
-def estimateTokens(text: str) -> int:
-    """Roughly how many tokens a text is: about four characters each. An estimate, close
-    enough for a limit, with no tokenizer to install."""
-    return math.ceil(len(text) / 4)
-
 
 class LimitLength(Guardrail):
     """Stops a text that is too long, counted in characters, in tokens, or both. Tokens are

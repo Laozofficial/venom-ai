@@ -47,7 +47,6 @@ from venom_ai.guardrails import (
     NormalizeUnicode,
     RedactPii,
     applyGuardrails,
-    estimateTokens,
     guardrail,
 )
 from venom_ai.network import Delegation, MemberTool, Network, NetworkResponse
@@ -71,6 +70,21 @@ from venom_ai.workflows import (
     step,
 )
 
+# Memory and retrieval ---------------------------------------------------------------------------
+from venom_ai.agent_memory import SemanticRecall, TokenLimit, ToolCallFilter, WorkingMemory
+from venom_ai.documents import Chunk, Document, estimateTokens
+from venom_ai.embeddings import Embedder, FakeEmbedder, OpenAiEmbedder, cosineSimilarity
+from venom_ai.retrieval import (
+    AgentReranker,
+    GraphRetriever,
+    LexicalReranker,
+    Reranker,
+    Retriever,
+    VectorQueryTool,
+    vectorQueryTool,
+)
+from venom_ai.vectors import MemoryVectorStore, PgVectorStore, SqliteVectorStore, VectorMatch, VectorStore, matchesFilter
+
 __version__ = "0.0.4"
 
 __all__ = [
@@ -83,9 +97,17 @@ __all__ = [
 
 # Workflows, networks and guardrails
 __all__ += [
-    "AgentStep", "applyGuardrails", "BlockWords", "Delegation", "DetectPromptInjection", "estimateTokens", "FileRunStore",
+    "AgentStep", "applyGuardrails", "BlockWords", "Delegation", "DetectPromptInjection", "FileRunStore",
     "Finding", "Guardrail", "guardrail", "GuardrailBlocked", "LimitLength", "MemberTool", "MemoryRunStore", "Moderate",
     "Network", "NetworkResponse", "NormalizeUnicode", "RedactPii", "RunStore", "Step", "step", "StepContext", "StepResult",
     "StepSuspended", "ToolStep", "Workflow", "WorkflowError", "WorkflowEvent", "WorkflowFailed", "WorkflowRun",
     "WorkflowStep", "WorkflowTool",
+]
+
+# Memory and retrieval
+__all__ += [
+    "AgentReranker", "Chunk", "cosineSimilarity", "Document", "Embedder", "estimateTokens", "FakeEmbedder",
+    "GraphRetriever", "LexicalReranker", "matchesFilter", "MemoryVectorStore", "OpenAiEmbedder", "PgVectorStore",
+    "Reranker", "Retriever", "SemanticRecall", "SqliteVectorStore", "TokenLimit", "ToolCallFilter", "VectorMatch",
+    "VectorQueryTool", "vectorQueryTool", "VectorStore", "WorkingMemory",
 ]
