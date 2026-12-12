@@ -40,6 +40,16 @@ config = {
 
     # How many times a failed call is tried again before the next provider is used.
     'retries': 2,
+
+    # Where traces of agent runs go: 'log', 'console', 'file' (storage/logs/ai-traces.jsonl)
+    # or 'otel'. Empty means tracing is off and costs nothing.
+    'tracing': {'exporters': []},
+
+    # MCP servers whose tools your agents can use: Mcp.client('docs').
+    # 'mcp': {'servers': {'docs': {'command': 'npx', 'args': ['-y', '@acme/docs-server']}}},
+
+    # The page at /ai/playground, shown only while APP_DEBUG is on. False turns it off.
+    'playground': True,
 }
 '''
 
