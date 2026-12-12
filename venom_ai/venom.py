@@ -37,6 +37,14 @@ class AiServiceProvider:
 
             Tracing.stop()
             Tracing.configure(settings["tracing"], storagePath=this.app.storagePath)
+        # The playground: only while developing, and never when config/ai.py says 'playground': False
+        if settings.get("playground", True) is not False:
+            from venom_ai.playground import Playground, developing
+
+            if developing(config):
+                options = settings.get("playground") if isinstance(settings.get("playground"), dict) else {}
+                this.playground = Playground(path=options.get("path") or "/ai/playground", config=config)
+                this.playground.register()
 
     def appConfig(this, config: Any) -> dict[str, Any] | None:
         """config/ai.py when the app has one (`venom ai:install` writes it), else the defaults
