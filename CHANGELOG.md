@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `flow.suspend()` is typed `NoReturn` instead of `None`, so a type checker knows the step ends there and narrows what follows. No change at runtime.
+
 ## [0.0.5] - 2026-12-12
 
 - **Workflows.** `Workflow` runs steps you arrange with `then`, `parallel`, `branch`, `foreach`, `dowhile` and `dountil`: functions marked `@step`, agents, tools and other workflows. Steps retry, check their input and output, and stream events. A step can suspend with `flow.suspend(...)`; the run is saved and `Workflow.resume(runId, data)` carries on later, in another request. Runs are kept in memory or in files. `venom make:workflow Name`.

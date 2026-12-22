@@ -48,7 +48,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from venom_ai.exceptions import AiError, ToolError
 from venom_ai.manager import Ai
@@ -311,7 +311,7 @@ class StepContext:
                 return record.output
         return default
 
-    def suspend(this, payload: Any = None) -> None:
+    def suspend(this, payload: Any = None) -> NoReturn:
         """Stop the run here and wait. payload is what the person deciding is shown. When the
         run is resumed this step runs again from its start, with flow.resumed True and
         flow.resumeData holding what they answered."""
