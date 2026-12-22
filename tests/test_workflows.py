@@ -717,3 +717,11 @@ def test_make_workflow_writes_a_workflow_that_runs_and_resumes(tmp_path, monkeyp
     assert run.suspended and run.suspendPayload["question"] == "Is this right?"
     finished = workflow.resume(run.id, True)
     assert finished.succeeded and finished.output["approved"] is True and finished.state == {"processed": True}
+
+
+def test_suspend_is_typed_as_never_returning_so_guards_narrow():
+    from typing import NoReturn
+
+    from venom_ai.workflows import StepContext
+
+    assert StepContext.suspend.__annotations__["return"] in ("NoReturn", NoReturn)
