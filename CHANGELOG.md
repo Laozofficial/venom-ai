@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.0.6] - 2026-12-22
+
 - `flow.suspend()` is typed `NoReturn` instead of `None`, so a type checker knows the step ends there and narrows what follows. No change at runtime.
 
 ## [0.0.5] - 2026-12-12
