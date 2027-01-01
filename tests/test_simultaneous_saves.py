@@ -5,7 +5,9 @@ to run them on other databases too."""
 
 import json
 import os
+import sys
 import threading
+from contextlib import contextmanager
 
 import pytest
 
@@ -26,6 +28,11 @@ def together(count, action):
             action(number)
         except Exception as error:  # noqa: BLE001
             errors.append(error)
+        finally:
+            # Each thread opens connections of its own, and a server takes only so many
+            orm = sys.modules.get("venomorm")
+            for connection in list(orm.DB._connections.values()) if orm else []:
+                connection.disconnect()
 
     threads = [threading.Thread(target=run, args=(number,)) for number in range(count)]
     for thread in threads:
@@ -40,10 +47,10 @@ def said(number):
     return [Message.user(f"{number} " * 2000), Message.assistant(f"answer {number}")]
 
 
-@pytest.fixture(params=DATABASES, ids=lambda settings: settings["driver"])
-def database(request, tmp_path):
+@contextmanager
+def openDatabase(settings, tmp_path):
     venomorm = pytest.importorskip("venomorm")
-    settings = dict(request.param)
+    settings = dict(settings)
     if settings["driver"] == "sqlite":
         settings["database"] = str(tmp_path / "ai.sqlite")
     venomorm.DB._connections.clear()
@@ -59,6 +66,12 @@ def database(request, tmp_path):
     for connection in list(venomorm.DB._connections.values()):
         connection.disconnect()
     venomorm.DB._connections.clear()
+
+
+@pytest.fixture(params=DATABASES, ids=lambda settings: settings["driver"])
+def database(request, tmp_path):
+    with openDatabase(request.param, tmp_path) as opened:
+        yield opened
 
 
 class LateStore(DatabaseStore):

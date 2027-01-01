@@ -13,6 +13,7 @@ import re
 import secrets
 import threading
 import time
+import zlib
 from pathlib import Path
 from typing import Any, Callable
 
@@ -45,8 +46,54 @@ def writeWhole(target: Path, text: str) -> None:
         raise
 
 
+class FileLock:
+    """Held by one request at a time, on this server. The operating system lets go of it when
+    the program ends, so one that crashed never leaves it locked."""
+
+    def __init__(this, path: Path) -> None:
+        this.path = path
+        this.file: Any = None
+
+    def __enter__(this) -> FileLock:
+        this.path.parent.mkdir(parents=True, exist_ok=True)
+        this.file = open(this.path, "a+b")  # noqa: SIM115  (closed in __exit__)
+        try:
+            limit = time.monotonic() + 10
+            while not this.taken():
+                if time.monotonic() > limit:
+                    raise TimeoutError(f"Another request has held {this.path} for ten seconds.")
+                time.sleep(0.002)
+        except BaseException:
+            this.file.close()
+            raise
+        return this
+
+    def taken(this) -> bool:
+        this.file.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(this.file.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(this.file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, PermissionError):
+            return False
+        return True
+
+    def __exit__(this, *_error: Any) -> None:
+        if os.name == "nt":
+            import msvcrt
+
+            this.file.seek(0)
+            msvcrt.locking(this.file.fileno(), msvcrt.LK_UNLCK, 1)
+        this.file.close()
+
+
 class ConversationStore:
-    """The contract: load, save and forget the messages of one conversation."""
+    """The contract: load, save and forget the messages of one conversation, and update them."""
 
     def load(this, conversationId: str) -> list[Message]:
         raise NotImplementedError
@@ -57,13 +104,28 @@ class ConversationStore:
     def forget(this, conversationId: str) -> None:
         raise NotImplementedError
 
+    def update(this, conversationId: str, change: Callable[[list[Message]], list[Message]], agent: str = "") -> list[Message]:
+        """Load the messages, change them and save them, and return what was saved. The stores
+        that come with the package do it in one step, so that no other request can save in
+        between. This one does not: a store of your own should override it if it can. `change`
+        may be called more than once."""
+        messages = change(this.load(conversationId))
+        this.save(conversationId, messages, agent)
+        return messages
+
+
+def updateStored(store: Any, conversationId: str, change: Callable[[list[Message]], list[Message]], agent: str = "") -> list[Message]:
+    """store.update(), also for a store of the application's own that does not have it."""
+    update = getattr(store, "update", None)
+    return update(conversationId, change, agent) if update else ConversationStore.update(store, conversationId, change, agent)
+
 
 class MemoryStore(ConversationStore):
     """Kept in the process. Gone when it ends: for tests, scripts and the console."""
 
     def __init__(this) -> None:
         this.conversations: dict[str, list[dict[str, Any]]] = {}
-        this._lock = threading.Lock()
+        this._lock = threading.RLock()
 
     def load(this, conversationId: str) -> list[Message]:
         with this._lock:
@@ -76,6 +138,10 @@ class MemoryStore(ConversationStore):
     def forget(this, conversationId: str) -> None:
         with this._lock:
             this.conversations.pop(conversationId, None)
+
+    def update(this, conversationId: str, change: Callable[[list[Message]], list[Message]], agent: str = "") -> list[Message]:
+        with this._lock:
+            return super().update(conversationId, change, agent)
 
 
 class FileStore(ConversationStore):
@@ -100,7 +166,19 @@ class FileStore(ConversationStore):
         writeWhole(this.path(conversationId), json.dumps(payload, default=str))
 
     def forget(this, conversationId: str) -> None:
-        whenFree(lambda: this.path(conversationId).unlink(missing_ok=True))
+        if not this.path(conversationId).exists():
+            return
+        with this.lock(conversationId):
+            whenFree(lambda: this.path(conversationId).unlink(missing_ok=True))
+
+    def lock(this, conversationId: str) -> FileLock:
+        # A fixed number of lock files shared by all conversations, so they do not pile up
+        slot = zlib.crc32(this.path(conversationId).name.encode()) % 64
+        return FileLock(this.folder / ".locks" / f"{slot:02d}")
+
+    def update(this, conversationId: str, change: Callable[[list[Message]], list[Message]], agent: str = "") -> list[Message]:
+        with this.lock(conversationId):
+            return super().update(conversationId, change, agent)
 
 
 class DatabaseStore(ConversationStore):
@@ -120,7 +198,10 @@ class DatabaseStore(ConversationStore):
         return this.database().table(this.table)
 
     def load(this, conversationId: str) -> list[Message]:
-        row = this.query().where("id", conversationId).first()
+        return this.messagesIn(this.query().where("id", conversationId).first())
+
+    @staticmethod
+    def messagesIn(row: Any) -> list[Message]:
         if row is None:
             return []
         stored = row["messages"] if isinstance(row, dict) else getattr(row, "messages", "[]")
@@ -130,8 +211,7 @@ class DatabaseStore(ConversationStore):
             return []
 
     def save(this, conversationId: str, messages: list[Message], agent: str = "") -> None:
-        values = {"agent": agent, "messages": json.dumps([message.toDict() for message in messages], default=str),
-                  "updated_at": int(time.time())}
+        values = this.values(messages, agent)
         if this.query().where("id", conversationId).exists():
             this.query().where("id", conversationId).update(values)
             return
@@ -148,6 +228,42 @@ class DatabaseStore(ConversationStore):
 
     def forget(this, conversationId: str) -> None:
         this.query().where("id", conversationId).delete()
+
+    @staticmethod
+    def values(messages: list[Message], agent: str) -> dict[str, Any]:
+        return {"agent": agent, "messages": json.dumps([message.toDict() for message in messages], default=str),
+                "updated_at": int(time.time())}
+
+    def update(this, conversationId: str, change: Callable[[list[Message]], list[Message]], agent: str = "") -> list[Message]:
+        known = this.query().where("id", conversationId).exists()
+        refused: Exception | None = None
+        for _ in range(5):
+            if known:
+                changed = this.updateRow(conversationId, change, agent)
+                if changed is not None:
+                    return changed
+            messages = change([])
+            try:
+                with this.database().transaction():
+                    this.query().insert({"id": conversationId, **this.values(messages, agent)})
+                return messages
+            except Exception as error:  # noqa: BLE001  (another request saved this conversation first)
+                refused, known = error, True
+        assert refused is not None
+        raise refused
+
+    def updateRow(this, conversationId: str, change: Callable[[list[Message]], list[Message]], agent: str) -> list[Message] | None:
+        """Change a conversation that is there, or return None when it is not."""
+        with this.database().transaction():
+            # Written to before it is read: that locks the row on every database, and on SQLite,
+            # which has no row locks, keeps other writers out until this is done
+            this.query().where("id", conversationId).update({"updated_at": int(time.time())})
+            row = this.query().where("id", conversationId).lockForUpdate().first()
+            if row is None:
+                return None
+            messages = change(this.messagesIn(row))
+            this.query().where("id", conversationId).update(this.values(messages, agent))
+            return messages
 
 
 def trimHistory(messages: list[Message], keep: int | None) -> list[Message]:
