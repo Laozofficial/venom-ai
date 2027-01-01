@@ -52,6 +52,7 @@ from typing import Any, NoReturn
 
 from venom_ai.exceptions import AiError, ToolError
 from venom_ai.manager import Ai
+from venom_ai.memory import whenFree, writeWhole
 from venom_ai.messages import Message, Usage
 from venom_ai.schema import coerce, schemaFor, summaryOf, validate
 from venom_ai.tools import Tool, _plain, _snake, asText
@@ -240,21 +241,16 @@ class FileRunStore(RunStore):
 
     def load(this, runId: str) -> dict[str, Any] | None:
         try:
-            stored = json.loads(this.path(runId).read_text(encoding="utf-8"))
+            stored = json.loads(whenFree(lambda: this.path(runId).read_text(encoding="utf-8")))
         except (FileNotFoundError, ValueError):
             return None
         return stored if isinstance(stored, dict) else None
 
     def save(this, runId: str, snapshot: dict[str, Any]) -> None:
-        this.folder.mkdir(parents=True, exist_ok=True)
-        target = this.path(runId)
-        # Written beside the file and moved into place, so a reader never sees half a file
-        partial = target.with_suffix(".json.partial")
-        partial.write_text(json.dumps(snapshot, default=str), encoding="utf-8")
-        partial.replace(target)
+        writeWhole(this.path(runId), json.dumps(snapshot, default=str))
 
     def forget(this, runId: str) -> None:
-        this.path(runId).unlink(missing_ok=True)
+        whenFree(lambda: this.path(runId).unlink(missing_ok=True))
 
 
 _stores: dict[tuple[str, str], RunStore] = {}
