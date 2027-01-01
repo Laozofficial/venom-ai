@@ -8,13 +8,41 @@ file (one JSON file per conversation) and database (a table, through VenomORM).
 from __future__ import annotations
 
 import json
+import os
 import re
+import secrets
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from venom_ai.messages import TOOL, USER, Message
+
+
+def whenFree(action: Callable[[], Any]) -> Any:
+    """Run an action on a file, waiting up to two seconds while another request holds it.
+    Windows refuses to read or replace a file in the moment somebody else has it open."""
+    limit = time.monotonic() + 2
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if os.name != "nt" or time.monotonic() > limit:
+                raise
+            time.sleep(0.002)
+
+
+def writeWhole(target: Path, text: str) -> None:
+    """Write beside the file and move it into place, so a reader never sees half a file. Each
+    write has a name of its own: two requests saving the same file do not touch each other's."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(f"{target.name}.{secrets.token_hex(4)}.partial")
+    try:
+        partial.write_text(text, encoding="utf-8")
+        whenFree(lambda: os.replace(partial, target))
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
 
 
 class ConversationStore:
@@ -62,22 +90,17 @@ class FileStore(ConversationStore):
 
     def load(this, conversationId: str) -> list[Message]:
         try:
-            stored = json.loads(this.path(conversationId).read_text(encoding="utf-8"))
+            stored = json.loads(whenFree(lambda: this.path(conversationId).read_text(encoding="utf-8")))
         except (FileNotFoundError, ValueError):
             return []
         return [Message.fromDict(entry) for entry in stored.get("messages", [])]
 
     def save(this, conversationId: str, messages: list[Message], agent: str = "") -> None:
-        this.folder.mkdir(parents=True, exist_ok=True)
         payload = {"agent": agent, "updated_at": int(time.time()), "messages": [message.toDict() for message in messages]}
-        target = this.path(conversationId)
-        # Written beside the file and moved into place, so a reader never sees half a file
-        partial = target.with_suffix(".json.partial")
-        partial.write_text(json.dumps(payload, default=str), encoding="utf-8")
-        partial.replace(target)
+        writeWhole(this.path(conversationId), json.dumps(payload, default=str))
 
     def forget(this, conversationId: str) -> None:
-        this.path(conversationId).unlink(missing_ok=True)
+        whenFree(lambda: this.path(conversationId).unlink(missing_ok=True))
 
 
 class DatabaseStore(ConversationStore):
@@ -88,10 +111,13 @@ class DatabaseStore(ConversationStore):
         this.table = table
         this.connection = connection
 
-    def query(this) -> Any:
+    def database(this) -> Any:
         from venomorm import DB
 
-        return DB.connection(this.connection).table(this.table) if this.connection else DB.table(this.table)
+        return DB.connection(this.connection) if this.connection else DB
+
+    def query(this) -> Any:
+        return this.database().table(this.table)
 
     def load(this, conversationId: str) -> list[Message]:
         row = this.query().where("id", conversationId).first()
@@ -108,8 +134,17 @@ class DatabaseStore(ConversationStore):
                   "updated_at": int(time.time())}
         if this.query().where("id", conversationId).exists():
             this.query().where("id", conversationId).update(values)
-        else:
-            this.query().insert({"id": conversationId, **values})
+            return
+        try:
+            # In a transaction of its own: on Postgres a refused insert would otherwise end the
+            # one the application may have open around this call
+            with this.database().transaction():
+                this.query().insert({"id": conversationId, **values})
+        except Exception:  # noqa: BLE001  (another request saved this conversation first)
+            # MySQL counts only the rows that changed, so a count of 0 alone does not mean "not there"
+            saved = this.query().where("id", conversationId)
+            if not saved.update(values) and not saved.exists():
+                raise
 
     def forget(this, conversationId: str) -> None:
         this.query().where("id", conversationId).delete()
