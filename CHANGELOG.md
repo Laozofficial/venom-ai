@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Messages sent to one conversation at the same moment are all kept. An agent used to write back the conversation it had loaded, so the later save dropped what the other request had added. It now adds its own messages to what is stored by then. An action that waits for the user's yes keeps waiting when another message is answered in between.
+- An action confirmed twice at the same moment, by a double click for example, runs once. Both requests could run it before. The second `confirm()` raises the `ValueError` it always raised when nothing is waiting.
+- What a confirmed action did is stored as soon as it has run. When the model fails after that, a second `confirm()` no longer runs the action again: it raises the same `ValueError`, and the next message carries the conversation on.
+- Working memory with a schema keeps the fields that two conversations learn at the same moment.
+- New: `ConversationStore.update(conversationId, change, agent)` changes a stored conversation in one step. The three stores of the package have it. A store of your own works without it, but should override it to get the same protection.
+
 ## [0.0.7] - 2027-01-01
 
 - Two requests that save the same new conversation at the same moment no longer fail. The `database` store raised a duplicate key error for the second one; now the later save is kept, as it already was for a conversation that exists. It also works inside a transaction of your own, on Postgres too.

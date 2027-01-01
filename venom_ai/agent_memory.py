@@ -24,7 +24,7 @@ from venom_ai.documents import estimateTokens
 from venom_ai.embeddings import Embedder
 from venom_ai.exceptions import ProviderError
 from venom_ai.manager import Ai
-from venom_ai.memory import ConversationStore
+from venom_ai.memory import ConversationStore, updateStored
 from venom_ai.messages import ASSISTANT, STATE, TOOL, USER, Message
 from venom_ai.schema import schemaFor
 from venom_ai.tools import Tool
@@ -212,6 +212,23 @@ class WorkingMemory:
         this.store(agent).save(key, [Message.state({"workingMemory": value})], type(agent).__name__)
         Ai.emit("working_memory_updated", {"agent": agent, "key": key, "memory": value})
 
+    def merge(this, agent: Any, changes: dict[str, Any]) -> None:
+        """Lay changed fields over the ones that are kept, in one step: what two conversations
+        learn about a user at the same moment is kept from both."""
+        key = this.key(agent)
+        if key is None:
+            return this.write(agent, changes)  # which says what is missing
+        merged: dict[str, Any] = {}
+
+        def change(stored: list[Message]) -> list[Message]:
+            nonlocal merged
+            kept = next((message.stateValues().get("workingMemory") for message in stored if message.role == STATE), None)
+            merged = _merged(kept if isinstance(kept, dict) else {}, changes)
+            return [Message.state({"workingMemory": merged})]
+
+        updateStored(this.store(agent), key, change, type(agent).__name__)
+        Ai.emit("working_memory_updated", {"agent": agent, "key": key, "memory": merged})
+
     def forget(this, agent: Any) -> None:
         key = this.key(agent)
         if key is not None:
@@ -264,8 +281,9 @@ class UpdateWorkingMemory(Tool):
 
     def handle(this, memory: Any) -> str:
         if this.memory.structured():
-            memory = _merged(this.memory.read(this.agent), memory if isinstance(memory, dict) else {})
-        this.memory.write(this.agent, memory)
+            this.memory.merge(this.agent, memory if isinstance(memory, dict) else {})
+        else:
+            this.memory.write(this.agent, memory)
         return "Saved."
 
 

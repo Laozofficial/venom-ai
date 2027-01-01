@@ -31,7 +31,6 @@ from venom_ai.manager import Ai
 from venom_ai.memory import ConversationStore, trimHistory
 from venom_ai.messages import (
     ASSISTANT,
-    STATE,
     STOP_LENGTH,
     STOP_PAUSE,
     STOP_REFUSAL,
@@ -50,6 +49,7 @@ from venom_ai.providers.base import Provider
 from venom_ai.schema import coerce, schemaFor, validate
 from venom_ai.tools import Tool, asText, asTools
 from venom_ai.tracing import traced
+from venom_ai.turn import Turn, closing, interrupted, splitState, withState
 
 # Put in front of a grounded agent's instructions. The rule: the model relays what tools
 # returned in this turn and never fills a gap from memory.
@@ -458,6 +458,8 @@ class Agent:
         schema = schemaFor(this.schema) if this.schema is not None else None
         maxSteps = this.maxSteps or int(Ai.config("max_steps", 10) or 10)
         result = AgentResponse(conversationId=this._conversationId, agent=this.agentName())
+        # History that is passed in replaces what is stored. Otherwise this run is added to it
+        turn = Turn(store, this._conversationId, type(this).__name__) if store is not None and this._conversationId and history is None else None
         providerName, modelName = Ai.splitModel(this.model or "") if not this.provider else (this.provider, this.model or "")
         providers = [providerName, *this.fallback]
         schemaRetriesLeft = this.schemaRetries
@@ -483,46 +485,67 @@ class Agent:
                 return
             this.noteFindings(result, found)
         state.pop("pending", None)
+        running = state.pop("running", None)
 
         if decision is not None:
-            if not waiting:
+            if not waiting or (turn and not turn.claim(waiting)):
                 raise ValueError("There is no action waiting for confirmation in this conversation.")
             settled = [ToolResult(**done) for done in waiting.get("results", [])]
-            for stored in waiting.get("calls", []):
-                call = ToolCall(**stored)
-                if decision == "confirm":
-                    yield StreamEvent("tool_call", toolCall=call)
-                    toolResult = this.execute(tools, call)
-                else:
-                    toolResult = ToolResult(call.id, call.name, "The user declined this action. It was not done."
-                                            + (f" Their reason: {reason}" if reason else ""), isError=True)
-                settled.append(toolResult)
-                result.toolCalls.append(call)
-                result.toolResults.append(toolResult)
-                yield StreamEvent("tool_result", toolCall=call, toolResult=toolResult)
-            messages.append(Message.tool(_inCallOrder(messages, settled)))
+            started = ""
+            try:
+                for stored in waiting.get("calls", []):
+                    call = ToolCall(**stored)
+                    if decision == "confirm":
+                        yield StreamEvent("tool_call", toolCall=call)
+                        started = call.id
+                        toolResult = this.execute(tools, call)
+                    else:
+                        toolResult = ToolResult(call.id, call.name, "The user declined this action. It was not done."
+                                                + (f" Their reason: {reason}" if reason else ""), isError=True)
+                    settled.append(toolResult)
+                    result.toolCalls.append(call)
+                    result.toolResults.append(toolResult)
+                    yield StreamEvent("tool_result", toolCall=call, toolResult=toolResult)
+            except BaseException:
+                # Cut short, by an error or a reader of the stream that left. What was started is
+                # never run a second time; when nothing was, the user can still say yes
+                if turn and started:
+                    turn.settle(interrupted(waiting, settled, started), messages, confirming=True)
+                elif turn:
+                    turn.release(waiting)
+                raise
+            settlement = Message.tool(_inCallOrder(messages, settled))
+            if turn:
+                turn.settle(settlement, messages, confirming=True)
+            else:
+                messages.append(settlement)
         else:
-            if waiting:
-                # The user moved on without answering: the waiting calls are closed, not run
-                closed = [ToolResult(**done) for done in waiting.get("results", [])]
-                closed += [ToolResult(stored["id"], stored["name"], "Not done: the user moved on without confirming.", isError=True)
-                           for stored in waiting.get("calls", [])]
-                messages.append(Message.tool(_inCallOrder(messages, closed)))
+            # The user moved on without answering: the waiting calls are closed, not run
+            left = closing(waiting, running)
+            if left is not None:
+                left = Message.tool(_inCallOrder(messages, left.toolResults))
+                if turn:
+                    turn.settle(left, messages, confirming=False)
+                else:
+                    messages.append(left)
+            begins = len(messages)
             refusal = this.checkInput(text or "")
             messages.append(Message.user(text or "", images))
             if refusal:
                 result.text, result.blocked = refusal, True
                 messages.append(Message.assistant(refusal))
-                result.messages = this.remember(store, messages, state)
+                result.messages = this.remember(store, messages, state, turn, begins)
                 yield StreamEvent("done", response=result)
                 return
+        if decision is not None:
+            begins = len(messages)
         turnStart = max((index for index, message in enumerate(messages) if message.role == USER), default=0)
         recalled = this.recalled(messages, turnStart)
 
         while True:
             atLimit = result.steps >= maxSteps
             if atLimit and not this.answerAtStepLimit:
-                result.messages = this.remember(store, messages, state)
+                result.messages = this.remember(store, messages, state, turn, begins)
                 raise MaxStepsExceeded(
                     f"{type(this).__name__} was still calling tools after {maxSteps} steps. "
                     "Raise maxSteps, or give it fewer or broader tools.", result)
@@ -575,7 +598,7 @@ class Agent:
                     state["pending"] = {"calls": [call.toDict() for call in held],
                                         "results": [done.toDict() for done in results],
                                         "actions": [action.toDict() for action in result.pending]}
-                    result.messages = this.remember(store, messages, state)
+                    result.messages = this.remember(store, messages, state, turn, begins)
                     Ai.emit("confirmation_required", {"agent": this, "actions": result.pending})
                     yield StreamEvent("confirmation", response=result)
                     yield StreamEvent("done", response=result)
@@ -588,7 +611,7 @@ class Agent:
                 problems = this.readStructured(result, schema, truncated=answer.stopReason == STOP_LENGTH)
                 if problems:
                     if schemaRetriesLeft <= 0:
-                        this.remember(store, messages, state)
+                        this.remember(store, messages, state, turn, begins)
                         raise StructuredOutputError(
                             "The model's answer did not match the schema: " + " ".join(problems), text=answer.text, errors=problems)
                     schemaRetriesLeft -= 1
@@ -624,13 +647,13 @@ class Agent:
                 result.text, result.data, result.blocked = this.blockedAnswer or "This answer was withheld.", None, True
                 result.guardrails.append(blocked.finding)
                 messages[-1] = Message.assistant(result.text)
-                result.messages = this.remember(store, messages, state)
                 if this.blockedAnswer is None:
+                    result.messages = this.remember(store, messages, state, turn, begins)
                     blocked.response = result
                     raise
             if holdText:
                 yield from _textEvents(result.text)
-        result.messages = this.remember(store, messages, state)
+        result.messages = this.remember(store, messages, state, turn, begins)
         yield StreamEvent("done", response=result)
 
     def guardOutput(this, guardrails: list[Any], result: AgentResponse, messages: list[Message], schema: dict[str, Any] | None) -> None:
@@ -684,15 +707,26 @@ class Agent:
                 sources.extend(json.dumps(call.arguments, default=str) for call in message.toolCalls)
         return sources
 
-    def remember(this, store: ConversationStore | None, messages: list[Message], state: dict[str, Any] | None = None) -> list[Message]:
+    def remember(this, store: ConversationStore | None, messages: list[Message], state: dict[str, Any] | None = None,
+                 turn: Turn | None = None, begins: int = 0) -> list[Message]:
         """Save the conversation, with what the agent itself has to remember (an action waiting
-        for a yes, the agent a router chose) as one last entry no provider ever sees."""
+        for a yes, the agent a router chose) as one last entry no provider ever sees. With a
+        turn, the messages from `begins` on are added to what is stored by now."""
         state = dict(state or {})
         if this._routed:
             state["agent"] = this._routed
+        if turn is not None:
+            kept = turn.keep(messages[begins:], state)
+            if this.semanticRecall is not None:
+                together, stored = splitState(kept)
+                this.semanticRecall.remember(this, together, stored)
+                if "recalled" in stored:
+                    turn.noteRecalled(kept, int(stored["recalled"]))
+                    kept = withState(together, stored)
+            return kept
         if this.semanticRecall is not None and store is not None:
             this.semanticRecall.remember(this, messages, state)
-        kept = [*messages, Message.state(state)] if state else list(messages)
+        kept = withState(messages, state)
         if store is not None and this._conversationId:
             store.save(this._conversationId, kept, type(this).__name__)
         return kept
@@ -854,15 +888,6 @@ def _finished(events: Iterator[StreamEvent]) -> AgentResponse:
             response = event.response
     assert response is not None
     return response
-
-
-def splitState(messages: list[Message]) -> tuple[list[Message], dict[str, Any]]:
-    """The conversation, and what the agent itself kept with it."""
-    state: dict[str, Any] = {}
-    for message in messages:
-        if message.role == STATE:
-            state.update(message.stateValues())
-    return [message for message in messages if message.role != STATE], state
 
 
 def _inCallOrder(messages: list[Message], results: list[ToolResult]) -> list[ToolResult]:
