@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.0.7] - 2027-01-01
+
 - Two requests that save the same new conversation at the same moment no longer fail. The `database` store raised a duplicate key error for the second one; now the later save is kept, as it already was for a conversation that exists. It also works inside a transaction of your own, on Postgres too.
 - The `file` store and the workflow runs kept in files shared one temporary file per conversation or run, so saves at the same moment could fail or mix. Each save has its own now, a failed save leaves none behind, and on Windows a file another request has open is waited for.
 
