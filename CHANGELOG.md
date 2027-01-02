@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.0.9] - 2027-01-02
+
 - Claude: a conversation goes on after a tool was used. The newest Claude models refuse their own earlier reasoning when anything sent before it has changed, and an agent changes it often: `grounded = True` marks earlier tool results, `maxHistory` trims old messages, working memory is part of the instructions. The next message then failed with "Invalid signature in thinking block". Claude is now told to leave such reasoning out, and a model that refuses anyway is asked again without it. `drop_outdated_reasoning: False` in the provider's config turns the setting off, for a gateway that does not accept Anthropic's beta features.
 - OpenAI: an account without credits is reported as that, and no longer as a rate limit. It is not tried again, because waiting does not help.
 
