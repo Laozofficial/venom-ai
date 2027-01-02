@@ -179,6 +179,10 @@ class OpenAiProvider(Provider):
         except ImportError:
             return error if isinstance(error, ProviderError) else ProviderError(str(error), provider=this.name)
         if isinstance(error, openai.RateLimitError):
+            if getattr(error, "code", None) == "insufficient_quota" or "no credits" in str(error).lower():
+                # OpenAI answers this with the same status as a rate limit, but waiting does not help
+                return ProviderError("The OpenAI account has no credits left. Add some under Billing at platform.openai.com. "
+                                     f"OpenAI said: {error}", provider=this.name, status=429)
             return RateLimited(f"OpenAI is limiting requests: {error}", provider=this.name)
         if isinstance(error, openai.APIConnectionError):
             return ProviderError(f"Could not reach OpenAI: {error}", provider=this.name, retryable=True)

@@ -85,7 +85,7 @@ from venom_ai.retrieval import (
 )
 from venom_ai.vectors import MemoryVectorStore, PgVectorStore, SqliteVectorStore, VectorMatch, VectorStore, matchesFilter
 
-__version__ = "0.0.8"
+__version__ = "0.0.9"
 
 __all__ = [
     "Agent", "AgentResponse", "AgentTool", "Ai", "AiError", "AiManager", "Case", "ConfigurationError",

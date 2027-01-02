@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from venom_ai import ConfigurationError, Message, ProviderRequest, ToolCall, ToolResult, tool
+from venom_ai import ConfigurationError, Message, ProviderRequest, RateLimited, ToolCall, ToolResult, tool
 from venom_ai.providers.anthropic import AnthropicProvider
 from venom_ai.providers.openai import OpenAiProvider
 from venom_ai.tools import asTool
@@ -83,9 +83,10 @@ def test_claude_request_shape():
     sent = client.beta.messages.calls[0]
     assert client.messages.calls == []
     assert sent["model"] == "claude-opus-5-5" and sent["max_tokens"] == 16000 and sent["system"] == "Be brief."
-    assert "temperature" not in sent and "thinking" not in sent
+    assert "temperature" not in sent
+    assert sent["thinking"] == {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
     assert sent["output_config"] == {"effort": "low", "format": {"type": "json_schema", "schema": {"type": "object"}}}
-    assert sent["fallbacks"] == "default" and sent["betas"] == ["server-side-fallback-2026-07-01", "another-beta"]
+    assert sent["fallbacks"] == "default" and sent["betas"] == ["server-side-fallback-2026-07-01", "another-beta", "thinking-binding-controls-2026-08-01"]
     assert sent["metadata"] == {"user_id": "7"}
     assert sent["tools"] == [{"name": "orderStatus", "description": "Look up where an order is.", "input_schema": {
         "type": "object", "required": ["orderNumber"], "additionalProperties": False,
@@ -103,7 +104,8 @@ def test_claude_request_shape():
 
 def test_claude_uses_the_regular_endpoint_without_the_fallback():
     client = claudeClient(claudeMessage([Block(type="text", text="Hi")]))
-    AnthropicProvider({"refusal_fallback": False}, client=client).send(ProviderRequest(model="", messages=[Message.user("Hi")]))
+    AnthropicProvider({"refusal_fallback": False, "drop_outdated_reasoning": False}, client=client).send(
+        ProviderRequest(model="", messages=[Message.user("Hi")]))
     assert "betas" not in client.messages.calls[0] and client.beta.messages.calls == []
     # An older model that does not take the fallback parameter is not sent it
     AnthropicProvider({}, client=client).send(ProviderRequest(model="claude-haiku-4-5", messages=[Message.user("Hi")]))
@@ -150,6 +152,68 @@ def test_claude_streaming():
     assert pieces[:2] == ["Hel", "lo"] and pieces[2].text == "Hello"
     sent = client.beta.messages.calls[0]
     assert sent["max_tokens"] == 64000 and sent["tools"][0]["eager_input_streaming"] is True
+
+
+def test_claude_is_told_to_leave_outdated_reasoning_out():
+    provider = AnthropicProvider({"refusal_fallback": False}, client=claudeClient(None))
+
+    def sent(model="claude-haiku-5-5", **options):
+        return provider.arguments(ProviderRequest(model=model, messages=[Message.user("Hi")], options=options), streaming=False)
+
+    dropping = {"prefix_mismatch_behavior": "drop_block"}
+    assert sent()["thinking"] == {"type": "adaptive", "block_binding": dropping}
+    assert sent()["betas"] == ["thinking-binding-controls-2026-08-01"]
+    # The application's own thinking options are kept, and its own choice wins
+    assert sent(thinking={"type": "adaptive", "display": "summarized"})["thinking"] == {
+        "type": "adaptive", "display": "summarized", "block_binding": dropping}
+    chosen = {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "error"}}
+    assert sent(thinking=chosen)["thinking"] == chosen
+    # Claude does not take the setting with thinking off, and older models do not need it
+    assert sent(thinking={"type": "disabled"})["thinking"] == {"type": "disabled"}
+    assert "thinking" not in sent("claude-haiku-4-5") and "betas" not in sent("claude-haiku-4-5")
+    provider.config["drop_outdated_reasoning"] = False
+    assert "thinking" not in sent() and "betas" not in sent()
+
+
+class OutdatedReasoning(Exception):
+    status_code = 400
+
+    def __str__(this):
+        return "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation."
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_claude_is_asked_again_without_reasoning_it_refuses(streamed):
+    class Refusing(ClaudeMessages):
+        def refuseReasoning(this, arguments):
+            if any(block["type"] == "thinking" for message in arguments["messages"] if message["role"] == "assistant"
+                   for block in message["content"]):
+                this.refused = arguments
+                raise OutdatedReasoning
+
+        def create(this, **arguments):
+            this.refuseReasoning(arguments)
+            return super().create(**arguments)
+
+        def stream(this, **arguments):
+            this.refuseReasoning(arguments)
+            return super().stream(**arguments)
+
+    events = [Fake(type="content_block_delta", delta=Fake(type="text_delta", text="Shipped"))]
+    endpoint = Refusing(claudeMessage([Block(type="text", text="Shipped")]), events)
+    provider = AnthropicProvider({}, client=Fake(messages=endpoint))
+    use = {"type": "tool_use", "id": "toolu_1", "name": "orderStatus", "input": {}}
+    earlier = [Message.fromDict({"role": "assistant", "text": "", "provider": "anthropic", "raw": raw}) for raw in (
+        [{"type": "thinking", "thinking": "", "signature": "sig"}, use], [{"type": "thinking", "thinking": "", "signature": "sig"}])]
+    request = ProviderRequest(model="an-unknown-model", messages=[Message.user("Where?"), *earlier, Message.user("And now?")])
+    if streamed:
+        pieces = list(provider.stream(request))
+        assert pieces[0] == "Shipped" and pieces[1].text == "Shipped" and len(pieces) == 2
+    else:
+        assert provider.send(request).text == "Shipped"
+    assert endpoint.refused and endpoint.calls[0]["messages"] == [
+        {"role": "user", "content": "Where?"}, {"role": "assistant", "content": [use]}, {"role": "user", "content": "And now?"}]
+    assert earlier[0].raw[0]["type"] == "thinking"   # what is stored is not changed
 
 
 def test_claude_without_its_package_says_how_to_install_it(monkeypatch):
@@ -251,3 +315,17 @@ def test_openai_needs_a_model_and_its_package(monkeypatch):
         OpenAiProvider({}).defaultModel()
     with pytest.raises(ConfigurationError, match=r"pip install venom-ai\[openai\]"):
         OpenAiProvider({"model": "m"}).client()
+
+
+@pytest.mark.parametrize("body, retryable", [
+    ({"message": "You exceeded your current quota.", "code": "insufficient_quota"}, False),
+    ({"message": "You have no credits remaining.", "code": None}, False),
+    ({"message": "Rate limit reached for requests.", "code": "rate_limit_exceeded"}, True)])
+def test_openai_without_credits_is_not_a_rate_limit(monkeypatch, body, retryable):
+    class RateLimitError(Exception):
+        code = body["code"]
+
+    monkeypatch.setitem(sys.modules, "openai", Fake(RateLimitError=RateLimitError))
+    error = OpenAiProvider({"model": "m"}).translate(RateLimitError(body["message"]))
+    assert error.retryable is retryable and error.status == 429 and isinstance(error, RateLimited) is retryable
+    assert ("no credits left" in str(error)) is not retryable

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from typing import Any
 
 from venom_ai.exceptions import ConfigurationError, ProviderError, RateLimited
@@ -28,13 +28,25 @@ STOP_REASONS = {"end_turn": STOP_END, "stop_sequence": STOP_END, "tool_use": STO
 # Models that can hand a declined request to another model inside the same call
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 MODELS_WITH_FALLBACK = ("claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5")
+# Models that refuse their own earlier reasoning once anything sent before it has changed. An agent
+# changes it all the time: earlier tool results are marked as earlier, old messages are trimmed,
+# working memory is part of the instructions. These models are told to leave such reasoning out.
+REASONING_BETA = "thinking-binding-controls-2026-08-01"
+MODELS_THAT_CHECK_REASONING = ("claude-fable-5-2", "claude-mythos-5-2", "claude-fable-5-1", "claude-mythos-5-1", "claude-opus-5-6",
+                               "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5")
 
 
 class AnthropicProvider(Provider):
-    """config keys: key, model, base_url, timeout, max_retries, max_tokens, refusal_fallback.
+    """config keys: key, model, base_url, timeout, max_retries, max_tokens, refusal_fallback,
+    drop_outdated_reasoning.
 
     refusal_fallback (on by default) lets Anthropic re-run a request another of its models can
     serve when the first one declines it. Set it to False to turn that off.
+
+    drop_outdated_reasoning (on by default) asks Claude to leave out earlier reasoning that no
+    longer fits the conversation instead of refusing the request. Set it to False for a gateway
+    that does not accept Anthropic's beta features; the request is then sent again without the
+    reasoning when it is refused.
     """
 
     name = "anthropic"
@@ -70,7 +82,13 @@ class AnthropicProvider(Provider):
     def send(this, request: ProviderRequest) -> ProviderResponse:
         arguments = this.arguments(request, streaming=False)
         try:
-            message = this.endpoint(arguments).create(**arguments)
+            try:
+                message = this.endpoint(arguments).create(**arguments)
+            except Exception as error:
+                if not _reasoningIsOutdated(error):
+                    raise
+                arguments["messages"] = _withoutReasoning(arguments["messages"])
+                message = this.endpoint(arguments).create(**arguments)
         except Exception as error:
             raise this.translate(error) from error
         return this.response(message)
@@ -78,14 +96,25 @@ class AnthropicProvider(Provider):
     def stream(this, request: ProviderRequest) -> Iterator[str | ProviderResponse]:
         arguments = this.arguments(request, streaming=True)
         try:
-            with this.endpoint(arguments).stream(**arguments) as events:
-                for event in events:
-                    if getattr(event, "type", "") == "content_block_delta" and getattr(event.delta, "type", "") == "text_delta":
-                        yield event.delta.text
-                message = events.get_final_message()
+            try:
+                message = yield from this.streamText(arguments)
+            except Exception as error:
+                # Claude refuses outdated reasoning before it writes anything, so no text is repeated
+                if not _reasoningIsOutdated(error):
+                    raise
+                arguments["messages"] = _withoutReasoning(arguments["messages"])
+                message = yield from this.streamText(arguments)
         except Exception as error:
             raise this.translate(error) from error
         yield this.response(message)
+
+    def streamText(this, arguments: dict[str, Any]) -> Generator[str, None, Any]:
+        """Yields the text as it is written and returns the finished message."""
+        with this.endpoint(arguments).stream(**arguments) as events:
+            for event in events:
+                if getattr(event, "type", "") == "content_block_delta" and getattr(event.delta, "type", "") == "text_delta":
+                    yield event.delta.text
+            return events.get_final_message()
 
     def endpoint(this, arguments: dict[str, Any]) -> Any:
         """The beta messages endpoint when the request uses a beta feature, the regular one otherwise."""
@@ -119,6 +148,11 @@ class AnthropicProvider(Provider):
                 arguments["betas"] = [*arguments.get("betas", []), *value]
             else:
                 arguments[key] = value
+        thinking = arguments.get("thinking", {"type": "adaptive"})
+        if (this.config.get("drop_outdated_reasoning", True) and model in MODELS_THAT_CHECK_REASONING
+                and thinking.get("type") == "adaptive" and "block_binding" not in thinking):
+            arguments["thinking"] = {**thinking, "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
+            arguments["betas"] = [*arguments.get("betas", []), REASONING_BETA]
         return arguments
 
     def toolDefinition(this, tool: Any, *, streaming: bool) -> dict[str, Any]:
@@ -207,6 +241,23 @@ class AnthropicProvider(Provider):
 def _plainBlock(block: Any) -> Any:
     dump = getattr(block, "model_dump", None)
     return dump(mode="json", exclude_none=True) if callable(dump) else block
+
+
+def _reasoningIsOutdated(error: Exception) -> bool:
+    return getattr(error, "status_code", None) == 400 and "bound to a different conversation" in str(error)
+
+
+def _withoutReasoning(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The same conversation without Claude's reasoning blocks. What was said and done stays."""
+    kept: list[dict[str, Any]] = []
+    for message in messages:
+        if message["role"] == "assistant":
+            blocks = [block for block in message["content"] if block.get("type") not in ("thinking", "redacted_thinking")]
+            if not blocks:
+                continue
+            message = {**message, "content": blocks}
+        kept.append(message)
+    return kept
 
 
 def _count(usage: Any, name: str) -> int:
